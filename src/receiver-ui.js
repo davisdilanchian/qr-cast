@@ -35,6 +35,8 @@ export function mountReceiver(root, { showToast }) {
   let activeStageMode = 'standby'; // 'standby' | 'video' | 'photo' | 'board' | 'card'
   let boardLight = false;
   let boardHistory = [];
+  let activeDirectVideo = null;
+  let activeHls = null;
 
   // Incoming chunked photo assembler
   const photoTransfers = new Map();
@@ -267,9 +269,27 @@ export function mountReceiver(root, { showToast }) {
     elHudFit.classList.toggle('active', fitCover);
   }
 
+  function cleanupDirectMedia() {
+    if (activeHls) {
+      try { activeHls.destroy(); } catch { /* ignore */ }
+      activeHls = null;
+    }
+    if (activeDirectVideo) {
+      try {
+        activeDirectVideo.pause();
+        activeDirectVideo.removeAttribute('src');
+        activeDirectVideo.load();
+      } catch { /* ignore */ }
+      activeDirectVideo = null;
+    }
+  }
+
   function setMuteState(muted) {
     isMuted = muted;
     elRemoteVideo.muted = muted;
+    if (activeDirectVideo) {
+      activeDirectVideo.muted = muted;
+    }
     elHudMute.textContent = muted ? 'Muted' : 'Audio On';
     elHudMute.classList.toggle('active', muted);
     if (!muted) {
@@ -291,6 +311,7 @@ export function mountReceiver(root, { showToast }) {
       redrawBoard();
     }
     if (mode !== 'card') {
+      cleanupDirectMedia();
       elStageCard.innerHTML = '';
     }
   }
@@ -363,7 +384,341 @@ export function mountReceiver(root, { showToast }) {
     }
   }
 
+  function parseTimestampSeconds(raw) {
+    if (!raw) return 0;
+    if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+    let total = 0;
+    const h = raw.match(/(\d+)h/i);
+    const m = raw.match(/(\d+)m/i);
+    const s = raw.match(/(\d+)s/i);
+    if (h) total += parseInt(h[1], 10) * 3600;
+    if (m) total += parseInt(m[1], 10) * 60;
+    if (s) total += parseInt(s[1], 10);
+    return total;
+  }
+
+  function normalizeHttpUrl(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return null;
+    // Only allow safe http/https URLs (or bare host/path that looks like a domain)
+    let candidate = raw;
+    if (!/^https?:\/\//i.test(candidate)) {
+      if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$|\?|#)/i.test(candidate) || /^(localhost|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?(\/|$)/i.test(candidate)) {
+        candidate = `https://${candidate}`;
+      } else {
+        return null;
+      }
+    }
+    try {
+      const u = new URL(candidate);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      return u;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveEmbedTarget(u) {
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    const path = u.pathname;
+
+    // YouTube (watch, shorts, live, embed, youtu.be, m.youtube.com, music.youtube.com)
+    if (
+      host === 'youtu.be' ||
+      host === 'youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'music.youtube.com' ||
+      host === 'youtube-nocookie.com'
+    ) {
+      let videoId = null;
+      if (host === 'youtu.be') {
+        videoId = path.slice(1).split('/')[0];
+      } else if (path.startsWith('/watch')) {
+        videoId = u.searchParams.get('v');
+      } else {
+        const m = path.match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})/);
+        if (m) videoId = m[1];
+      }
+      if (videoId && /^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+        const params = new URLSearchParams({
+          autoplay: '1',
+          rel: '0',
+          playsinline: '1',
+          enablejsapi: '1',
+          origin: location.origin,
+        });
+        const startSec = parseTimestampSeconds(u.searchParams.get('t') || u.searchParams.get('start'));
+        if (startSec > 0) params.set('start', String(startSec));
+        const list = u.searchParams.get('list');
+        if (list) params.set('list', list);
+        return {
+          type: 'iframe',
+          title: 'YouTube',
+          src: `https://www.youtube.com/embed/${videoId}?${params.toString()}`,
+          originalUrl: u.toString(),
+          fullBleed: true,
+        };
+      }
+    }
+
+    // Vimeo
+    if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+      const m = path.match(/\/(?:video\/)?(\d+)/);
+      if (m) {
+        return {
+          type: 'iframe',
+          title: 'Vimeo',
+          src: `https://player.vimeo.com/video/${m[1]}?autoplay=1`,
+          originalUrl: u.toString(),
+          fullBleed: true,
+        };
+      }
+    }
+
+    // Twitch (channels & VODs)
+    if (host === 'twitch.tv' || host === 'm.twitch.tv') {
+      const parent = location.hostname || 'localhost';
+      const vodMatch = path.match(/^\/videos\/(\d+)/);
+      if (vodMatch) {
+        return {
+          type: 'iframe',
+          title: 'Twitch VOD',
+          src: `https://player.twitch.tv/?video=${vodMatch[1]}&parent=${encodeURIComponent(parent)}&autoplay=true`,
+          originalUrl: u.toString(),
+          fullBleed: true,
+        };
+      }
+      const chanMatch = path.match(/^\/([A-Za-z0-9_]{2,32})\/?$/);
+      if (chanMatch && !['directory', 'downloads', 'jobs', 'turbo', 'settings'].includes(chanMatch[1].toLowerCase())) {
+        return {
+          type: 'iframe',
+          title: `Twitch · ${chanMatch[1]}`,
+          src: `https://player.twitch.tv/?channel=${encodeURIComponent(chanMatch[1])}&parent=${encodeURIComponent(parent)}&autoplay=true`,
+          originalUrl: u.toString(),
+          fullBleed: true,
+        };
+      }
+    }
+
+    // Google Drive video preview
+    if (host === 'drive.google.com') {
+      const m = path.match(/\/file\/d\/([A-Za-z0-9_-]+)/);
+      if (m) {
+        return {
+          type: 'iframe',
+          title: 'Google Drive Video',
+          src: `https://drive.google.com/file/d/${m[1]}/preview`,
+          originalUrl: u.toString(),
+          fullBleed: true,
+        };
+      }
+    }
+
+    // Direct video / HLS streams (.m3u8, .mp4, .webm, .mov, .m4v, .ogg, .mpd)
+    if (/\.(m3u8|mp4|webm|mov|m4v|ogg|ogv)(\?|#|$)/i.test(u.pathname + u.search)) {
+      const isHls = /\.m3u8(\?|#|$)/i.test(u.pathname + u.search);
+      return {
+        type: 'direct-video',
+        isHls,
+        title: u.hostname,
+        src: u.toString(),
+        originalUrl: u.toString(),
+      };
+    }
+
+    // Known apps that strictly block iframe embedding via X-Frame-Options / CSP (Plex, Netflix, Disney+, etc.)
+    const blocksIframe =
+      host === 'app.plex.tv' ||
+      host.endsWith('.plex.tv') ||
+      host === 'plex.tv' ||
+      host === 'netflix.com' ||
+      host === 'disneyplus.com' ||
+      host === 'hulu.com' ||
+      host === 'max.com' ||
+      host === 'primevideo.com' ||
+      host === 'youtube.com' ||
+      host === 'm.youtube.com';
+
+    return {
+      type: blocksIframe ? 'launch-card' : 'iframe',
+      title: u.hostname,
+      src: u.toString(),
+      originalUrl: u.toString(),
+      fullBleed: true,
+    };
+  }
+
+  function loadHlsLibrary() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+      script.async = true;
+      script.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error('Hls unavailable')));
+      script.onerror = () => reject(new Error('Could not load HLS player'));
+      document.head.appendChild(script);
+    });
+  }
+
+  function renderLaunchCard(urlStr, title, autoOpenAttempted = false) {
+    cleanupDirectMedia();
+    elStageCard.innerHTML = '';
+
+    const card = document.createElement('div');
+    card.className = 'web-launch-card';
+
+    let hostLabel = title || urlStr;
+    try {
+      hostLabel = new URL(urlStr).host;
+    } catch { /* ignore */ }
+
+    card.innerHTML = `
+      <div class="web-launch-badge">Web Cast</div>
+      <h2 class="web-launch-title">Open on This Screen</h2>
+      <p class="web-launch-url mono"></p>
+      <p class="web-launch-note">
+        ${
+          autoOpenAttempted
+            ? 'Tried opening automatically — if your browser blocked the popup or the site blocks embedding (like Plex, Netflix, or YouTube home), click below to launch it directly.'
+            : 'Sites like Plex, Netflix, and YouTube home block embedded frames for security. Launch directly on this display in one click:'
+        }
+      </p>
+      <div class="web-launch-actions">
+        <a class="btn btn-primary btn-lg" target="_blank" rel="noopener" id="launch-newtab">Open in New Tab ↗</a>
+        <button type="button" class="btn btn-secondary btn-lg" id="launch-replace">Open in This Tab</button>
+      </div>
+    `;
+    card.querySelector('.web-launch-url').textContent = urlStr;
+    const linkEl = card.querySelector('#launch-newtab');
+    linkEl.href = urlStr;
+    linkEl.textContent = `Open ${hostLabel} ↗`;
+
+    card.querySelector('#launch-replace').addEventListener('click', () => {
+      window.location.assign(urlStr);
+    });
+
+    elStageCard.appendChild(card);
+    switchStageMode('card');
+  }
+
+  async function renderDirectVideo(urlStr, isHls) {
+    cleanupDirectMedia();
+    elStageCard.innerHTML = '';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'cast-direct-wrap';
+
+    const video = document.createElement('video');
+    video.className = 'cast-video';
+    video.controls = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.muted = isMuted;
+    activeDirectVideo = video;
+
+    wrap.appendChild(video);
+    elStageCard.appendChild(wrap);
+    switchStageMode('card');
+
+    try {
+      if (isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
+        const Hls = await loadHlsLibrary();
+        if (Hls.isSupported()) {
+          const hls = new Hls({ enableWorker: true });
+          activeHls = hls;
+          hls.loadSource(urlStr);
+          hls.attachMedia(video);
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            video.play().catch(() => {
+              video.muted = true;
+              setMuteState(true);
+              elUnmutePrompt.classList.remove('hidden');
+              video.play().catch(() => {});
+            });
+          });
+          return;
+        }
+      }
+      video.src = urlStr;
+      await video.play();
+    } catch {
+      video.muted = true;
+      setMuteState(true);
+      elUnmutePrompt.classList.remove('hidden');
+      video.play().catch(() => {});
+    }
+  }
+
+  function renderWebOpen(payload) {
+    cleanupDirectMedia();
+    elStageCard.innerHTML = '';
+    const u = normalizeHttpUrl(payload?.url || payload?.text);
+    if (!u) {
+      switchStageMode('standby');
+      return;
+    }
+
+    const mode = payload?.mode || 'embed';
+    const urlStr = u.toString();
+
+    if (mode === 'navigate') {
+      showToast(`Opening ${u.hostname} on display…`);
+      window.location.assign(urlStr);
+      return;
+    }
+
+    if (mode === 'newtab') {
+      const opened = window.open(urlStr, '_blank', 'noopener');
+      renderLaunchCard(urlStr, u.hostname, true);
+      if (opened) {
+        showToast(`Opened ${u.hostname} in a new tab`);
+      } else {
+        showToast(`Click "Open ${u.hostname}" on the display (popup blocked)`);
+      }
+      return;
+    }
+
+    const target = resolveEmbedTarget(u);
+    if (target.type === 'direct-video') {
+      renderDirectVideo(target.src, target.isHls);
+      return;
+    }
+    if (target.type === 'launch-card') {
+      const opened = window.open(urlStr, '_blank', 'noopener');
+      renderLaunchCard(urlStr, target.title, Boolean(opened));
+      return;
+    }
+
+    const container = document.createElement('div');
+    container.className = 'cast-embed-shell';
+
+    const iframe = document.createElement('iframe');
+    iframe.className = 'cast-embed-frame';
+    iframe.src = target.src;
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.allow =
+      'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen';
+    iframe.allowFullscreen = true;
+    iframe.title = target.title || 'Casted Web Content';
+
+    const fallbackBar = document.createElement('div');
+    fallbackBar.className = 'embed-fallback-bar';
+    const openLink = document.createElement('a');
+    openLink.className = 'hud-btn';
+    openLink.href = target.originalUrl;
+    openLink.target = '_blank';
+    openLink.rel = 'noopener';
+    openLink.textContent = `Open on ${u.hostname.replace(/^www\./, '')} ↗`;
+    fallbackBar.appendChild(openLink);
+
+    container.appendChild(iframe);
+    container.appendChild(fallbackBar);
+    elStageCard.appendChild(container);
+    switchStageMode('card');
+  }
+
   function renderCastCard(payload) {
+    cleanupDirectMedia();
     elStageCard.innerHTML = '';
     const text = String(payload?.text || '').trim();
     if (!text) {
@@ -371,25 +726,17 @@ export function mountReceiver(root, { showToast }) {
       return;
     }
 
-    // Detect YouTube links for safe privacy-enhanced embed
-    const ytMatch = text.match(
-      /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
-    );
-    if (ytMatch) {
-      const videoId = ytMatch[1];
-      const iframe = document.createElement('iframe');
-      iframe.className = 'cast-embed-frame';
-      iframe.src = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0`;
-      iframe.allow = 'autoplay; fullscreen; picture-in-picture';
-      iframe.allowFullscreen = true;
-      iframe.title = 'Casted YouTube Video';
-      elStageCard.appendChild(iframe);
-    } else {
-      const card = document.createElement('div');
-      card.className = 'cast-text-card';
-      card.textContent = text;
-      elStageCard.appendChild(card);
+    // If the text is a URL, use the full Web/Video/YouTube renderer
+    const parsedUrl = normalizeHttpUrl(text);
+    if (parsedUrl) {
+      renderWebOpen({ url: parsedUrl.toString(), mode: 'embed' });
+      return;
     }
+
+    const card = document.createElement('div');
+    card.className = 'cast-text-card';
+    card.textContent = text;
+    elStageCard.appendChild(card);
     switchStageMode('card');
   }
 
@@ -468,6 +815,27 @@ export function mountReceiver(root, { showToast }) {
       case 'card-show':
         renderCastCard(msg);
         resetHudTimeout();
+        break;
+      case 'web-open':
+        renderWebOpen(msg);
+        resetHudTimeout();
+        break;
+      case 'media-play-toggle':
+        if (activeDirectVideo) {
+          if (activeDirectVideo.paused) {
+            activeDirectVideo.play().catch(() => {});
+          } else {
+            activeDirectVideo.pause();
+          }
+        }
+        break;
+      case 'media-seek':
+        if (activeDirectVideo && typeof msg.delta === 'number') {
+          const next = Math.max(0, (activeDirectVideo.currentTime || 0) + msg.delta);
+          activeDirectVideo.currentTime = Number.isFinite(activeDirectVideo.duration)
+            ? Math.min(activeDirectVideo.duration, next)
+            : next;
+        }
         break;
       default:
         break;
@@ -549,7 +917,10 @@ export function mountReceiver(root, { showToast }) {
           if (activeStageMode === 'video') switchStageMode('standby');
           return;
         }
-        elRemoteVideo.srcObject = stream;
+        const alreadyAttached = elRemoteVideo.srcObject === stream;
+        if (!alreadyAttached) {
+          elRemoteVideo.srcObject = stream;
+        }
         switchStageMode('video');
         resetHudTimeout();
 
@@ -558,18 +929,20 @@ export function mountReceiver(root, { showToast }) {
           elRemoteVideo.muted = isMuted;
           await elRemoteVideo.play();
         } catch {
-          elRemoteVideo.muted = true;
-          isMuted = true;
-          elHudMute.textContent = 'Muted';
-          elUnmutePrompt.classList.remove('hidden');
-          try {
-            await elRemoteVideo.play();
-          } catch {
-            // ignore
+          if (!alreadyAttached) {
+            elRemoteVideo.muted = true;
+            isMuted = true;
+            elHudMute.textContent = 'Muted';
+            elUnmutePrompt.classList.remove('hidden');
+            try {
+              await elRemoteVideo.play();
+            } catch {
+              // ignore
+            }
           }
         }
 
-        if (settings.autoFullscreen && !document.fullscreenElement) {
+        if (!alreadyAttached && settings.autoFullscreen && !document.fullscreenElement) {
           document.documentElement.requestFullscreen?.().catch(() => {});
         }
       },
@@ -644,6 +1017,7 @@ export function mountReceiver(root, { showToast }) {
   elUnmutePrompt.addEventListener('click', () => {
     setMuteState(false);
     elRemoteVideo.play().catch(() => {});
+    activeDirectVideo?.play().catch(() => {});
   });
 
   root.querySelector('#hud-pip').addEventListener('click', async () => {
@@ -737,6 +1111,7 @@ export function mountReceiver(root, { showToast }) {
     window.removeEventListener('resize', onResize);
     document.removeEventListener('visibilitychange', onVisibility);
     clearTimeout(hudTimer);
+    cleanupDirectMedia();
     wakeLock?.release?.().catch(() => {});
     peer?.close();
     signaling?.close();

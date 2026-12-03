@@ -34,6 +34,7 @@ export class CastPeerSession {
     this.dc = null;
     this.remotePeerId = null;
     this.makingOffer = false;
+    this.pendingNegotiation = false;
     this.ignoreOffer = false;
     this.isSettingRemoteAnswerPending = false;
     this.activeSenders = [];
@@ -177,18 +178,31 @@ export class CastPeerSession {
     this.activeSenders = [];
 
     if (stream) {
+      // Add all tracks synchronously first so audio + video negotiate together cleanly
+      const added = [];
       for (const track of stream.getTracks()) {
+        if (track.kind === 'video' && 'contentHint' in track && !track.contentHint) {
+          try {
+            track.contentHint = 'motion';
+          } catch {
+            // ignore
+          }
+        }
         const sender = this.pc.addTrack(track, stream);
         this.activeSenders.push(sender);
+        added.push({ track, sender });
+      }
 
-        // Prefer crisp high-motion screen/video bitrate when supported
+      // Prefer crisp high-motion screen/video bitrate when supported
+      for (const { track, sender } of added) {
         if (track.kind === 'video' && sender.getParameters && sender.setParameters) {
           try {
             const params = sender.getParameters();
             if (!params.encodings || params.encodings.length === 0) {
               params.encodings = [{}];
             }
-            params.encodings[0].maxBitrate = 6_000_000; // up to 6 Mbps LAN/Wi-Fi
+            params.encodings[0].maxBitrate = 8_000_000; // up to 8 Mbps LAN/Wi-Fi
+            params.degradationPreference = 'maintain-resolution';
             await sender.setParameters(params);
           } catch {
             // Optional hint; ignore on browsers that disallow setParameters here
@@ -348,6 +362,9 @@ export class CastPeerSession {
       if (stream === this.remoteStream && !this.remoteStream.getTrackById(evt.track.id)) {
         this.remoteStream.addTrack(evt.track);
       }
+      evt.track.onunmute = () => {
+        this.onRemoteStream(stream);
+      };
       evt.track.onended = () => {
         if (stream.getTracks().every((t) => t.readyState === 'ended')) {
           this.onRemoteStream(null);
@@ -358,9 +375,14 @@ export class CastPeerSession {
   }
 
   async _negotiate() {
-    if (!this.pc || this.makingOffer) return;
+    if (!this.pc) return;
+    if (this.makingOffer) {
+      this.pendingNegotiation = true;
+      return;
+    }
     try {
       this.makingOffer = true;
+      this.pendingNegotiation = false;
       await this.pc.setLocalDescription();
       await this.signaling.send('description', {
         description: this.pc.localDescription,
@@ -369,6 +391,10 @@ export class CastPeerSession {
       console.warn('[WebRTC] negotiation error:', err);
     } finally {
       this.makingOffer = false;
+      if (this.pendingNegotiation && !this.closed && this.pc) {
+        this.pendingNegotiation = false;
+        this._negotiate();
+      }
     }
   }
 

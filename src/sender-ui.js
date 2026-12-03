@@ -27,12 +27,22 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
 
   let signaling = null;
   let peer = null;
-  let activeMode = supportsScreenShare ? 'mirror' : 'media';
+  let activeMode = supportsScreenShare ? 'mirror' : 'watch';
   let activeStream = null;
-  let activeCastType = null; // 'mirror' | 'camera' | 'video-file' | 'photo' | 'board' | 'card' | null
+  let activeCastType = null; // 'mirror' | 'camera' | 'video-file' | 'photo' | 'board' | 'card' | 'watch' | null
   let facingMode = 'environment';
   let cameraQuality = '1080';
   let includeAudio = true;
+  let senderWakeLock = null;
+  let keepAliveCtx = null;
+  let keepAliveOsc = null;
+  let isDirectStreamActive = false;
+
+  // Saved custom server shortcut (e.g. local Plex/Jellyfin URL)
+  const CUSTOM_URL_KEY = 'qrcast_custom_watch_url_v1';
+  const savedCustomUrl = (() => {
+    try { return localStorage.getItem(CUSTOM_URL_KEY) || ''; } catch { return ''; }
+  })();
 
   // Media gallery state
   const mediaItems = []; // { id, kind: 'image'|'video', name, url, file }
@@ -59,10 +69,11 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         <button type="button" class="btn btn-danger" id="btn-sender-disconnect">Disconnect</button>
       </header>
 
-      <nav class="mode-tabs" role="tablist" aria-label="Casting modes">
+      <nav class="mode-tabs mode-tabs-5" role="tablist" aria-label="Casting modes">
         <button type="button" class="mode-tab" data-mode="mirror" role="tab">Mirror</button>
-        <button type="button" class="mode-tab" data-mode="camera" role="tab">Camera</button>
+        <button type="button" class="mode-tab" data-mode="watch" role="tab">Watch</button>
         <button type="button" class="mode-tab" data-mode="media" role="tab">Media</button>
+        <button type="button" class="mode-tab" data-mode="camera" role="tab">Camera</button>
         <button type="button" class="mode-tab" data-mode="board" role="tab">Board</button>
       </nav>
 
@@ -73,7 +84,12 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
 
         <div class="capability-note ${supportsScreenShare ? 'hidden' : ''}" id="mirror-unsupported-note">
           <strong>Mobile browser screen-capture restriction</strong>
-          iOS Safari and most mobile Chrome builds do not expose OS-level screen mirroring to web pages for privacy. You can cast immediately using <b>Media</b> (photos/videos), <b>Camera</b>, or <b>Board</b> right now — or open this link in a desktop browser / screen-capture-enabled browser.
+          iOS Safari and some mobile browsers do not expose OS-level screen mirroring to web pages. Use the <b>Watch</b> tab to open Plex, YouTube, or direct streams on the big screen right now — or cast via <b>Media</b> / <b>Camera</b>.
+        </div>
+
+        <div class="surface-tip ${supportsScreenShare ? '' : 'hidden'}" id="mirror-surface-banner">
+          <strong>Want to mirror Plex or other apps?</strong>
+          In the browser share prompt, switch the dropdown from <b>A single app / Chrome tab</b> to <b>Entire screen</b> — otherwise switching away from Chrome pauses video.
         </div>
 
         <div class="preview-box" id="mirror-preview-box">
@@ -85,7 +101,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         </div>
 
         <div class="option-row">
-          <span>Include system / tab audio</span>
+          <span>Include system / tab audio (hi-fi)</span>
           <input type="checkbox" id="opt-mirror-audio" checked />
         </div>
 
@@ -97,10 +113,64 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
             supportsScreenShare
               ? ''
               : `<div class="action-row">
+                  <button type="button" class="btn btn-secondary" id="btn-jump-watch">Watch Plex / YouTube</button>
                   <button type="button" class="btn btn-secondary" id="btn-jump-media">Cast Photos / Video</button>
-                  <button type="button" class="btn btn-secondary" id="btn-jump-camera">Use Live Camera</button>
                 </div>`
           }
+        </div>
+      </section>
+
+      <!-- MODE 2: Watch (Plex, YouTube, Direct Video/HLS, Any Web App) -->
+      <section class="sender-panel hidden" id="panel-watch">
+        <h1 class="panel-heading">Watch on Display</h1>
+        <p class="panel-desc">Launch Plex, YouTube, Twitch, direct video/HLS streams, or any website straight onto the big screen — no screen-mirroring needed.</p>
+
+        <div class="quick-apps" id="quick-apps">
+          <button type="button" class="quick-app-btn" data-url="https://app.plex.tv/desktop" data-mode="navigate">
+            <span class="quick-app-name">Plex</span>
+            <span class="quick-app-sub">Open on TV</span>
+          </button>
+          <button type="button" class="quick-app-btn" data-url="https://www.youtube.com" data-mode="navigate">
+            <span class="quick-app-name">YouTube</span>
+            <span class="quick-app-sub">Open on TV</span>
+          </button>
+          <button type="button" class="quick-app-btn" data-url="https://www.twitch.tv" data-mode="navigate">
+            <span class="quick-app-name">Twitch</span>
+            <span class="quick-app-sub">Open on TV</span>
+          </button>
+          <button type="button" class="quick-app-btn" data-url="https://www.netflix.com" data-mode="navigate">
+            <span class="quick-app-name">Netflix</span>
+            <span class="quick-app-sub">Open on TV</span>
+          </button>
+        </div>
+
+        <div class="field-group">
+          <label for="watch-url-input">Video Link, Stream URL (.m3u8 / .mp4), or Website</label>
+          <input type="url" class="cast-input" id="watch-url-input" placeholder="https://youtu.be/... or https://app.plex.tv or http://192.168.1.x:32400/web" value="${savedCustomUrl.replace(/"/g, '&quot;')}" />
+          <div class="field-hint">YouTube, Vimeo, Twitch, Google Drive, and .mp4/.m3u8 links play right inside QR Cast. Use <b>Open Directly on TV</b> for Plex, Jellyfin, or full sites.</div>
+        </div>
+
+        <div class="action-stack">
+          <button type="button" class="btn btn-primary btn-lg" id="btn-watch-embed">
+            Play / Embed on Display
+          </button>
+          <div class="action-row">
+            <button type="button" class="btn btn-secondary" id="btn-watch-navigate" title="Navigates the big screen directly to this URL — bypasses popup and iframe blocks">
+              Open Directly on TV
+            </button>
+            <button type="button" class="btn btn-secondary" id="btn-watch-newtab" title="Opens in a new browser tab on the big screen">
+              Open New Tab ↗
+            </button>
+          </div>
+        </div>
+
+        <div class="direct-stream-controls hidden" id="direct-stream-controls">
+          <span class="field-hint">Direct stream playback controls</span>
+          <div class="action-row-3">
+            <button type="button" class="btn btn-secondary" id="btn-stream-rew">↺ -15s</button>
+            <button type="button" class="btn btn-primary" id="btn-stream-toggle">Play / Pause</button>
+            <button type="button" class="btn btn-secondary" id="btn-stream-fwd">+15s ↻</button>
+          </div>
         </div>
       </section>
 
@@ -219,6 +289,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   const tabBtns = Array.from(root.querySelectorAll('.mode-tab'));
   const panels = {
     mirror: root.querySelector('#panel-mirror'),
+    watch: root.querySelector('#panel-watch'),
     camera: root.querySelector('#panel-camera'),
     media: root.querySelector('#panel-media'),
     board: root.querySelector('#panel-board'),
@@ -226,8 +297,12 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
 
   const elMirrorPreview = root.querySelector('#mirror-preview');
   const elMirrorPlaceholder = root.querySelector('#mirror-placeholder');
+  const elMirrorSurfaceBanner = root.querySelector('#mirror-surface-banner');
   const elBtnStartMirror = root.querySelector('#btn-start-mirror');
   const elOptMirrorAudio = root.querySelector('#opt-mirror-audio');
+
+  const elWatchUrlInput = root.querySelector('#watch-url-input');
+  const elDirectStreamControls = root.querySelector('#direct-stream-controls');
 
   const elCameraPreview = root.querySelector('#camera-preview');
   const elCameraPlaceholder = root.querySelector('#camera-placeholder');
@@ -283,7 +358,81 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     }
   }
 
+  async function startBackgroundKeepAlive(label = 'Screen Mirroring') {
+    if ('wakeLock' in navigator && !senderWakeLock) {
+      try {
+        senderWakeLock = await navigator.wakeLock.request('screen');
+      } catch {
+        // optional
+      }
+    }
+    // Keep a near-silent Web Audio session + MediaSession active so Chrome does not
+    // suspend the WebRTC screen capture pipeline when switching to Plex or another app.
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx && !keepAliveCtx) {
+        keepAliveCtx = new AudioCtx();
+        const osc = keepAliveCtx.createOscillator();
+        const gain = keepAliveCtx.createGain();
+        osc.frequency.value = 1;
+        gain.gain.value = 0.00001;
+        osc.connect(gain);
+        gain.connect(keepAliveCtx.destination);
+        osc.start();
+        keepAliveOsc = osc;
+      } else if (keepAliveCtx && keepAliveCtx.state === 'suspended') {
+        await keepAliveCtx.resume();
+      }
+    } catch {
+      // optional
+    }
+    try {
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: `QR Cast · ${label}`,
+          artist: `Paired Display (${context.verifyCode})`,
+        });
+        navigator.mediaSession.playbackState = 'playing';
+      }
+    } catch {
+      // optional
+    }
+  }
+
+  function stopBackgroundKeepAlive() {
+    if (senderWakeLock) {
+      senderWakeLock.release?.().catch(() => {});
+      senderWakeLock = null;
+    }
+    if (keepAliveOsc) {
+      try { keepAliveOsc.stop(); } catch { /* ignore */ }
+      keepAliveOsc = null;
+    }
+    if (keepAliveCtx) {
+      try { keepAliveCtx.close(); } catch { /* ignore */ }
+      keepAliveCtx = null;
+    }
+    try {
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.playbackState = 'none';
+      }
+    } catch {
+      // optional
+    }
+  }
+
+  function resetMirrorBanner() {
+    if (!elMirrorSurfaceBanner) return;
+    elMirrorSurfaceBanner.className = `surface-tip ${supportsScreenShare ? '' : 'hidden'}`;
+    elMirrorSurfaceBanner.innerHTML =
+      '<strong>Want to mirror Plex or other apps?</strong>In the browser share prompt, switch the dropdown from <b>A single app / Chrome tab</b> to <b>Entire screen</b> — otherwise switching away from Chrome pauses video.';
+  }
+
   async function stopActiveMedia(notifyReceiver = true) {
+    stopBackgroundKeepAlive();
+    isDirectStreamActive = false;
+    elDirectStreamControls?.classList.add('hidden');
+
     if (videoCanvasLoopId) {
       cancelAnimationFrame(videoCanvasLoopId);
       videoCanvasLoopId = null;
@@ -300,6 +449,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     elMirrorPreview.classList.add('hidden');
     elMirrorPlaceholder.classList.remove('hidden');
     elBtnStartMirror.textContent = 'Start Screen Mirror';
+    resetMirrorBanner();
 
     elCameraPreview.srcObject = null;
     elCameraPreview.classList.add('hidden');
@@ -333,13 +483,37 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
 
     try {
       await stopActiveMedia(false);
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          frameRate: { ideal: 60, max: 60 },
-          cursor: 'always',
-        },
-        audio: elOptMirrorAudio.checked,
-      });
+      const wantAudio = elOptMirrorAudio.checked;
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            displaySurface: 'monitor',
+            frameRate: { ideal: 60, max: 60 },
+            cursor: 'always',
+          },
+          audio: wantAudio
+            ? {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
+              }
+            : false,
+          systemAudio: wantAudio ? 'include' : 'exclude',
+          surfaceSwitching: 'include',
+          selfBrowserSurface: 'exclude',
+          monitorTypeSurfaces: 'include',
+        });
+      } catch (firstErr) {
+        if (firstErr?.name === 'AbortError' || firstErr?.name === 'NotAllowedError') {
+          throw firstErr;
+        }
+        // Fallback for browsers that reject extended displayMedia options
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 60, max: 60 } },
+          audio: wantAudio,
+        });
+      }
 
       activeStream = stream;
       activeCastType = 'mirror';
@@ -348,8 +522,32 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       elMirrorPlaceholder.classList.add('hidden');
       elBtnStartMirror.textContent = 'Stop Mirroring';
 
+      await startBackgroundKeepAlive('Screen Mirroring');
+
       const vTrack = stream.getVideoTracks()[0];
       if (vTrack) {
+        const surface = vTrack.getSettings?.()?.displaySurface;
+        if (elMirrorSurfaceBanner) {
+          if (surface === 'monitor') {
+            elMirrorSurfaceBanner.className = 'surface-tip surface-ok';
+            elMirrorSurfaceBanner.innerHTML =
+              '<strong>Sharing entire screen</strong>You can switch to Plex or any other app and keep mirroring.';
+          } else if (surface === 'browser' || surface === 'window') {
+            elMirrorSurfaceBanner.className = 'capability-note';
+            elMirrorSurfaceBanner.innerHTML =
+              '<strong>Sharing Chrome tab / single app only</strong>Moving off Chrome will hide or pause video. To mirror Plex or other apps, tap <b>Stop Mirroring</b>, start again, and choose <b>Entire screen</b>.';
+          }
+        }
+        vTrack.onmute = () => {
+          if (activeCastType === 'mirror') {
+            elStatusTitle.textContent = 'Mirror paused (switching apps…)';
+          }
+        };
+        vTrack.onunmute = () => {
+          if (activeCastType === 'mirror') {
+            updateStatusUI('connected');
+          }
+        };
         vTrack.onended = () => {
           stopActiveMedia(true);
         };
@@ -362,6 +560,48 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
         showToast('Could not start screen capture on this device');
       }
+    }
+  }
+
+  // ---- Mode 2: Watch (Plex, YouTube, Direct Streams, Any Web Link) ----
+  async function launchWatchUrl(rawUrl, mode = 'embed') {
+    const cleaned = String(rawUrl || '').trim();
+    if (!cleaned) {
+      showToast('Paste a YouTube, Plex, stream, or website URL first');
+      return;
+    }
+
+    const withScheme = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    try {
+      const parsed = new URL(withScheme);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Invalid protocol');
+      }
+    } catch {
+      showToast('Please enter a valid http:// or https:// URL');
+      return;
+    }
+
+    try {
+      localStorage.setItem(CUSTOM_URL_KEY, cleaned);
+    } catch {
+      // ignore storage failures
+    }
+
+    await stopActiveMedia(false);
+    activeCastType = 'watch';
+    const isDirectStream = /\.(m3u8|mp4|webm|mov|m4v|ogg|ogv)(\?|#|$)/i.test(withScheme);
+    isDirectStreamActive = mode === 'embed' && isDirectStream;
+    elDirectStreamControls?.classList.toggle('hidden', !isDirectStreamActive);
+
+    peer?.sendControl({ kind: 'web-open', url: withScheme, mode });
+    updateStatusUI('connected');
+    if (mode === 'navigate') {
+      showToast('Opening directly on the big screen…');
+    } else if (mode === 'newtab') {
+      showToast('Sent new-tab launch to big screen');
+    } else {
+      showToast('Playing on big screen');
     }
   }
 
@@ -641,8 +881,45 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   });
 
   elBtnStartMirror.addEventListener('click', startScreenMirror);
+  root.querySelector('#btn-jump-watch')?.addEventListener('click', () => setMode('watch'));
   root.querySelector('#btn-jump-media')?.addEventListener('click', () => setMode('media'));
   root.querySelector('#btn-jump-camera')?.addEventListener('click', () => setMode('camera'));
+
+  // Watch tab handlers
+  root.querySelector('#quick-apps')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.quick-app-btn');
+    if (!btn) return;
+    const url = btn.dataset.url;
+    const mode = btn.dataset.mode || 'navigate';
+    if (elWatchUrlInput) elWatchUrlInput.value = url;
+    launchWatchUrl(url, mode);
+  });
+
+  root.querySelector('#btn-watch-embed')?.addEventListener('click', () => {
+    launchWatchUrl(elWatchUrlInput?.value, 'embed');
+  });
+  root.querySelector('#btn-watch-navigate')?.addEventListener('click', () => {
+    launchWatchUrl(elWatchUrlInput?.value, 'navigate');
+  });
+  root.querySelector('#btn-watch-newtab')?.addEventListener('click', () => {
+    launchWatchUrl(elWatchUrlInput?.value, 'newtab');
+  });
+  elWatchUrlInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      launchWatchUrl(elWatchUrlInput.value, 'embed');
+    }
+  });
+
+  root.querySelector('#btn-stream-rew')?.addEventListener('click', () => {
+    peer?.sendControl({ kind: 'media-seek', delta: -15 });
+  });
+  root.querySelector('#btn-stream-toggle')?.addEventListener('click', () => {
+    peer?.sendControl({ kind: 'media-play-toggle' });
+  });
+  root.querySelector('#btn-stream-fwd')?.addEventListener('click', () => {
+    peer?.sendControl({ kind: 'media-seek', delta: 15 });
+  });
 
   elBtnStartCamera.addEventListener('click', startCameraCast);
   root.querySelector('#btn-flip-camera').addEventListener('click', async () => {
@@ -738,14 +1015,24 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   peer.start();
   signaling.start();
 
-  // Clean up when page unloads
-  const onUnload = () => {
+  // Clean up only when page is actually closing (not merely backgrounded/bfcached)
+  const onUnload = (evt) => {
+    if (evt?.persisted) return;
     try { peer?.disconnect(); } catch { /* ignore */ }
   };
   window.addEventListener('pagehide', onUnload);
 
+  // Re-acquire sender Wake Lock when returning to the controller tab while casting
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible' && activeCastType === 'mirror') {
+      startBackgroundKeepAlive('Screen Mirroring');
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+
   return () => {
     window.removeEventListener('pagehide', onUnload);
+    document.removeEventListener('visibilitychange', onVisibility);
     stopActiveMedia(false);
     for (const item of mediaItems) {
       URL.revokeObjectURL(item.url);
