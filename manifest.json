@@ -1,0 +1,17 @@
+{
+  "name": "QR Cast — Private Screen Mirror & Cast",
+  "short_name": "QR Cast",
+  "description": "Scan a private end-to-end encrypted QR code to mirror or cast from your phone to any display.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0C0D0F",
+  "theme_color": "#0C0D0F",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

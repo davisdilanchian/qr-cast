@@ -1,0 +1,744 @@
+/**
+ * Receiver Display Controller (Big Screen / TV / Monitor / Laptop).
+ *
+ * Manages:
+ * - Ephemeral private QR session generation & rotation
+ * - Screen Wake Lock while displaying QR or receiving a cast
+ * - Full-bleed video mirroring, HD chunked photo display, live whiteboard, and cast cards
+ * - Auto-hiding HUD bar, rotation, fit/fill, audio unmute prompt, PiP, and Fullscreen
+ */
+
+import { generateSessionSecret, generatePeerId, deriveSessionContext } from './crypto.js';
+import { renderQRSvg } from './qr.js';
+import {
+  EncryptedSignaling,
+  DEFAULT_BROKERS,
+  loadSettings,
+  saveSettings,
+  resolveIceServers,
+} from './signaling.js';
+import { CastPeerSession } from './webrtc.js';
+
+export function mountReceiver(root, { showToast }) {
+  let settings = loadSettings();
+  let context = null;
+  let signaling = null;
+  let peer = null;
+  let wakeLock = null;
+  let hudTimer = null;
+
+  // Active display transforms & states
+  let rotationDeg = 0;
+  let fitCover = false;
+  let isMuted = false;
+  let pairedDeviceName = 'Phone';
+  let activeStageMode = 'standby'; // 'standby' | 'video' | 'photo' | 'board' | 'card'
+  let boardLight = false;
+  let boardHistory = [];
+
+  // Incoming chunked photo assembler
+  const photoTransfers = new Map();
+
+  root.innerHTML = `
+    <div class="receiver-shell" id="receiver-shell">
+      <header class="receiver-topbar">
+        <div class="brand-mark">
+          <img src="./assets/icon.svg" alt="" width="28" height="28" />
+          <span>QR Cast</span>
+        </div>
+        <div class="topbar-actions">
+          <div class="relay-status" id="relay-status" title="Encrypted signaling relay status">
+            <span class="status-dot pending" id="relay-dot"></span>
+            <span id="relay-label">Connecting relay…</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-icon" id="btn-fullscreen-top" title="Toggle Fullscreen" aria-label="Toggle Fullscreen">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+          </button>
+          <button type="button" class="btn btn-secondary btn-icon" id="btn-settings" title="Display Settings" aria-label="Display Settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="pairing-stage" id="pairing-stage">
+        <section class="pairing-grid" aria-label="Private QR Code Pairing">
+          <div class="qr-plinth-wrap">
+            <div class="qr-plinth" id="qr-container" aria-live="polite"></div>
+            <div class="session-code-strip" title="Verify this code matches your phone after scanning">
+              <span>Security code</span>
+              <span class="session-code-value" id="verify-code">----</span>
+            </div>
+          </div>
+
+          <div class="pairing-copy">
+            <h1 class="pairing-heading">Scan to cast to this screen.</h1>
+            <p class="pairing-subtitle">
+              Point your phone camera at the private QR code to pair instantly. No app install, no sign-in, and no server sees your key.
+            </p>
+            <ol class="pairing-steps">
+              <li><span class="step-num">01</span><span>Scan the QR code with your phone’s camera.</span></li>
+              <li><span class="step-num">02</span><span>Confirm the 4-character security code matches both screens.</span></li>
+              <li><span class="step-num">03</span><span>Mirror your display, stream live camera, cast photos/videos, or draw live.</span></li>
+            </ol>
+            <div class="pairing-controls">
+              <button type="button" class="btn btn-primary" id="btn-rotate-qr">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                New Private QR
+              </button>
+              <button type="button" class="btn btn-secondary" id="btn-copy-link">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                Copy Link
+              </button>
+              <button type="button" class="btn btn-ghost" id="btn-open-local-tab" title="Open the phone controller in a new tab on this device to test locally">
+                Test in New Tab
+              </button>
+            </div>
+            <div class="privacy-footnote">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22c58b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>End-to-end encrypted via AES-256-GCM &amp; DTLS-SRTP · Secret stays in URL hash · 1-to-1 locked</span>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Full-bleed Cinema Stage (shown once phone pairs) -->
+      <section class="cast-stage hidden" id="cast-stage" aria-label="Active Cast Display">
+        <div class="cast-top-badge" id="cast-top-badge">
+          <span class="status-dot ready" id="cast-live-dot"></span>
+          <strong id="cast-peer-name">Paired</strong>
+          <span class="mono" id="cast-verify-pill">----</span>
+          <span class="mono" id="cast-stats-pill"></span>
+        </div>
+
+        <button type="button" class="unmute-prompt hidden" id="btn-unmute-prompt">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          Tap to enable audio
+        </button>
+
+        <!-- Standby state when phone is paired but hasn't started casting yet -->
+        <div class="cast-standby" id="stage-standby">
+          <div class="standby-ring">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
+          </div>
+          <h2 id="standby-title">Phone connected</h2>
+          <p>Choose Mirror Screen, Live Camera, Photos/Videos, or Whiteboard on your phone to cast here.</p>
+        </div>
+
+        <!-- Video stream stage -->
+        <div class="cast-video-wrap hidden" id="stage-video">
+          <video class="cast-video" id="remote-video" autoplay playsinline></video>
+        </div>
+
+        <!-- High-res Photo stage -->
+        <div class="cast-photo-wrap hidden" id="stage-photo">
+          <img class="cast-photo-img" id="remote-photo" alt="Casted photo" />
+        </div>
+
+        <!-- Live Whiteboard stage -->
+        <div class="cast-board-wrap hidden" id="stage-board">
+          <canvas class="cast-board-canvas" id="remote-board"></canvas>
+        </div>
+
+        <!-- Cast Text / YouTube Card stage -->
+        <div class="cast-card-wrap hidden" id="stage-card"></div>
+
+        <!-- Floating auto-hide HUD -->
+        <div class="cast-hud" id="cast-hud" role="toolbar" aria-label="Display controls">
+          <button type="button" class="hud-btn" id="hud-rotate" title="Rotate 90°">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+            Rotate
+          </button>
+          <button type="button" class="hud-btn" id="hud-fit" title="Toggle Fit / Fill">
+            Fit
+          </button>
+          <button type="button" class="hud-btn" id="hud-mute" title="Mute / Unmute">
+            Audio On
+          </button>
+          <button type="button" class="hud-btn" id="hud-pip" title="Picture in Picture">
+            PiP
+          </button>
+          <button type="button" class="hud-btn" id="hud-fs" title="Toggle Fullscreen">
+            Fullscreen
+          </button>
+          <div class="hud-divider"></div>
+          <button type="button" class="hud-btn danger" id="hud-disconnect" title="Disconnect and return to QR">
+            Show QR
+          </button>
+        </div>
+      </section>
+
+      <!-- Settings Modal -->
+      <div class="modal-backdrop hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h2 id="settings-title">Display Settings</h2>
+            <button type="button" class="btn btn-ghost btn-icon" id="btn-close-settings" aria-label="Close settings">✕</button>
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <div>Lock session after first device pairs</div>
+              <div class="field-hint">Prevents any second device from joining this QR session.</div>
+            </div>
+            <input type="checkbox" id="opt-lock-pair" />
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <div>Auto-fullscreen when cast begins</div>
+              <div class="field-hint">Attempts fullscreen mode when a stream starts (browser permission permitting).</div>
+            </div>
+            <input type="checkbox" id="opt-auto-fs" />
+          </div>
+
+          <div class="field-group">
+            <label for="opt-broker">Custom WSS MQTT Signaling Relay (optional)</label>
+            <input type="url" class="cast-input" id="opt-broker" placeholder="wss://your-broker.example.com:8084/mqtt" />
+            <div class="field-hint">Leave blank to use redundant public WSS relays. Payloads are always AES-256-GCM encrypted end-to-end.</div>
+          </div>
+
+          <div class="field-group">
+            <label for="opt-ice">Custom STUN / TURN ICE Servers (optional)</label>
+            <input type="text" class="cast-input" id="opt-ice" placeholder='stun:stun.example.com:3478 or JSON array' />
+            <div class="field-hint">Useful behind strict corporate NAT firewalls. Supports comma-separated URLs or RTCIceServer JSON.</div>
+          </div>
+
+          <div class="action-row">
+            <button type="button" class="btn btn-secondary" id="btn-reset-settings">Reset Defaults</button>
+            <button type="button" class="btn btn-primary" id="btn-save-settings">Save &amp; Rotate QR</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // DOM handles
+  const elQr = root.querySelector('#qr-container');
+  const elVerifyCode = root.querySelector('#verify-code');
+  const elRelayDot = root.querySelector('#relay-dot');
+  const elRelayLabel = root.querySelector('#relay-label');
+  const elPairingStage = root.querySelector('#pairing-stage');
+  const elCastStage = root.querySelector('#cast-stage');
+  const elCastLiveDot = root.querySelector('#cast-live-dot');
+  const elCastPeerName = root.querySelector('#cast-peer-name');
+  const elCastVerifyPill = root.querySelector('#cast-verify-pill');
+  const elCastStatsPill = root.querySelector('#cast-stats-pill');
+  const elUnmutePrompt = root.querySelector('#btn-unmute-prompt');
+
+  const elStageStandby = root.querySelector('#stage-standby');
+  const elStandbyTitle = root.querySelector('#standby-title');
+  const elStageVideo = root.querySelector('#stage-video');
+  const elRemoteVideo = root.querySelector('#remote-video');
+  const elStagePhoto = root.querySelector('#stage-photo');
+  const elRemotePhoto = root.querySelector('#remote-photo');
+  const elStageBoard = root.querySelector('#stage-board');
+  const elRemoteBoard = root.querySelector('#remote-board');
+  const elStageCard = root.querySelector('#stage-card');
+
+  const elHudFit = root.querySelector('#hud-fit');
+  const elHudMute = root.querySelector('#hud-mute');
+  const elModal = root.querySelector('#settings-modal');
+  const elOptLock = root.querySelector('#opt-lock-pair');
+  const elOptAutoFs = root.querySelector('#opt-auto-fs');
+  const elOptBroker = root.querySelector('#opt-broker');
+  const elOptIce = root.querySelector('#opt-ice');
+
+  function getPairingUrl() {
+    const base = `${location.origin}${location.pathname}`;
+    return `${base}#c=${context.secret}`;
+  }
+
+  function applyTransforms() {
+    const rot = `rotate(${rotationDeg}deg)`;
+    // When rotated 90 or 270 degrees, scale down slightly if needed so rotated frame fits viewport cleanly
+    let scale = 1;
+    if (rotationDeg % 180 !== 0) {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      if (vw > 0 && vh > 0) {
+        scale = Math.min(vw / vh, vh / vw);
+      }
+    }
+    const transform = scale !== 1 ? `${rot} scale(${scale.toFixed(3)})` : rot;
+    elRemoteVideo.style.transform = transform;
+    elRemotePhoto.style.transform = transform;
+    elRemoteVideo.classList.toggle('fit-cover', fitCover);
+    elHudFit.textContent = fitCover ? 'Fill' : 'Fit';
+    elHudFit.classList.toggle('active', fitCover);
+  }
+
+  function setMuteState(muted) {
+    isMuted = muted;
+    elRemoteVideo.muted = muted;
+    elHudMute.textContent = muted ? 'Muted' : 'Audio On';
+    elHudMute.classList.toggle('active', muted);
+    if (!muted) {
+      elUnmutePrompt.classList.add('hidden');
+    }
+  }
+
+  function switchStageMode(mode) {
+    activeStageMode = mode;
+    elStageStandby.classList.toggle('hidden', mode !== 'standby');
+    elStageVideo.classList.toggle('hidden', mode !== 'video');
+    elStagePhoto.classList.toggle('hidden', mode !== 'photo');
+    elStageBoard.classList.toggle('hidden', mode !== 'board');
+    elStageCard.classList.toggle('hidden', mode !== 'card');
+
+    elCastLiveDot.className = `status-dot ${mode === 'standby' ? 'ready' : 'live'}`;
+    if (mode === 'board') {
+      resizeBoardCanvas();
+      redrawBoard();
+    }
+    if (mode !== 'card') {
+      elStageCard.innerHTML = '';
+    }
+  }
+
+  function showCastView() {
+    elPairingStage.classList.add('hidden');
+    elCastStage.classList.remove('hidden');
+    elCastPeerName.textContent = pairedDeviceName;
+    elStandbyTitle.textContent = `${pairedDeviceName} connected`;
+    elCastVerifyPill.textContent = context.verifyCode;
+    resetHudTimeout();
+  }
+
+  function showPairingView() {
+    elCastStage.classList.add('hidden');
+    elPairingStage.classList.remove('hidden');
+    elRemoteVideo.srcObject = null;
+    elRemotePhoto.removeAttribute('src');
+    elStageCard.innerHTML = '';
+    elCastStatsPill.textContent = '';
+    elUnmutePrompt.classList.add('hidden');
+    rotationDeg = 0;
+    fitCover = false;
+    boardHistory = [];
+    applyTransforms();
+    switchStageMode('standby');
+    clearTimeout(hudTimer);
+    elCastStage.classList.remove('hud-hidden');
+  }
+
+  function resetHudTimeout() {
+    elCastStage.classList.remove('hud-hidden');
+    clearTimeout(hudTimer);
+    if (activeStageMode !== 'standby') {
+      hudTimer = setTimeout(() => {
+        elCastStage.classList.add('hud-hidden');
+      }, 3200);
+    }
+  }
+
+  // Whiteboard rendering
+  function resizeBoardCanvas() {
+    const rect = elStageBoard.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    elRemoteBoard.width = Math.max(1, Math.floor(rect.width * dpr));
+    elRemoteBoard.height = Math.max(1, Math.floor(rect.height * dpr));
+  }
+
+  function drawStrokeOnCanvas(stroke) {
+    const ctx = elRemoteBoard.getContext('2d');
+    if (!ctx) return;
+    const w = elRemoteBoard.width;
+    const h = elRemoteBoard.height;
+    ctx.strokeStyle = stroke.color || '#F5F4F0';
+    ctx.lineWidth = Math.max(2, (stroke.size || 0.004) * Math.min(w, h));
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(stroke.x0 * w, stroke.y0 * h);
+    ctx.lineTo(stroke.x1 * w, stroke.y1 * h);
+    ctx.stroke();
+  }
+
+  function redrawBoard() {
+    const ctx = elRemoteBoard.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, elRemoteBoard.width, elRemoteBoard.height);
+    for (const s of boardHistory) {
+      drawStrokeOnCanvas(s);
+    }
+  }
+
+  function renderCastCard(payload) {
+    elStageCard.innerHTML = '';
+    const text = String(payload?.text || '').trim();
+    if (!text) {
+      switchStageMode('standby');
+      return;
+    }
+
+    // Detect YouTube links for safe privacy-enhanced embed
+    const ytMatch = text.match(
+      /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
+    );
+    if (ytMatch) {
+      const videoId = ytMatch[1];
+      const iframe = document.createElement('iframe');
+      iframe.className = 'cast-embed-frame';
+      iframe.src = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0`;
+      iframe.allow = 'autoplay; fullscreen; picture-in-picture';
+      iframe.allowFullscreen = true;
+      iframe.title = 'Casted YouTube Video';
+      elStageCard.appendChild(iframe);
+    } else {
+      const card = document.createElement('div');
+      card.className = 'cast-text-card';
+      card.textContent = text;
+      elStageCard.appendChild(card);
+    }
+    switchStageMode('card');
+  }
+
+  function handleControlMessage(msg) {
+    if (!msg || !msg.kind) return;
+
+    switch (msg.kind) {
+      case 'rotate':
+        rotationDeg = (rotationDeg + 90) % 360;
+        applyTransforms();
+        break;
+      case 'fit-toggle':
+        fitCover = !fitCover;
+        applyTransforms();
+        break;
+      case 'mute-toggle':
+        setMuteState(!isMuted);
+        break;
+      case 'stop-cast':
+        elRemoteVideo.srcObject = null;
+        switchStageMode('standby');
+        elCastStatsPill.textContent = '';
+        break;
+      case 'photo-start':
+        photoTransfers.set(msg.id, {
+          name: msg.name || 'Photo',
+          total: msg.total,
+          chunks: new Array(msg.total),
+          received: 0,
+        });
+        break;
+      case 'photo-chunk': {
+        const entry = photoTransfers.get(msg.id);
+        if (entry && typeof msg.index === 'number') {
+          entry.chunks[msg.index] = msg.chunk;
+          entry.received++;
+        }
+        break;
+      }
+      case 'photo-end': {
+        const entry = photoTransfers.get(msg.id);
+        if (entry) {
+          const dataUrl = entry.chunks.join('');
+          photoTransfers.delete(msg.id);
+          if (dataUrl.startsWith('data:image/')) {
+            elRemotePhoto.src = dataUrl;
+            elRemotePhoto.alt = entry.name;
+            switchStageMode('photo');
+            resetHudTimeout();
+          }
+        }
+        break;
+      }
+      case 'board-open':
+        boardLight = Boolean(msg.light);
+        elStageBoard.classList.toggle('board-light', boardLight);
+        switchStageMode('board');
+        resetHudTimeout();
+        break;
+      case 'board-theme':
+        boardLight = Boolean(msg.light);
+        elStageBoard.classList.toggle('board-light', boardLight);
+        break;
+      case 'board-stroke':
+        if (activeStageMode !== 'board') {
+          switchStageMode('board');
+        }
+        boardHistory.push(msg.stroke);
+        if (boardHistory.length > 6000) boardHistory.shift();
+        drawStrokeOnCanvas(msg.stroke);
+        break;
+      case 'board-clear':
+        boardHistory = [];
+        redrawBoard();
+        break;
+      case 'card-show':
+        renderCastCard(msg);
+        resetHudTimeout();
+        break;
+      default:
+        break;
+    }
+  }
+
+  async function acquireWakeLock() {
+    if (!('wakeLock' in navigator)) return;
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+    } catch {
+      // Optional; ignore if browser denies without user gesture
+    }
+  }
+
+  async function startFreshSession() {
+    // Tear down any previous session
+    if (peer) {
+      peer.close();
+      peer = null;
+    }
+    if (signaling) {
+      signaling.close();
+      signaling = null;
+    }
+
+    showPairingView();
+
+    const secret = generateSessionSecret();
+    context = await deriveSessionContext(secret);
+    const pairingUrl = getPairingUrl();
+
+    elQr.innerHTML = renderQRSvg(pairingUrl, { fg: '#0B0C0E', bg: '#F7F6F2', quietZone: 3 });
+    elVerifyCode.textContent = context.verifyCode;
+
+    const brokers = settings.customBroker
+      ? [settings.customBroker, ...DEFAULT_BROKERS]
+      : DEFAULT_BROKERS;
+
+    const peerId = generatePeerId('rx');
+    signaling = new EncryptedSignaling({
+      context,
+      peerId,
+      brokers,
+      onMessage: (msg) => peer?.handleSignal(msg),
+      onStatusChange: ({ connected, total }) => {
+        if (connected > 0) {
+          elRelayDot.className = 'status-dot ready';
+          elRelayLabel.textContent =
+            connected === 1 ? 'Encrypted relay ready' : `${connected}/${total} relays ready`;
+        } else {
+          elRelayDot.className = 'status-dot pending';
+          elRelayLabel.textContent = 'Connecting relay…';
+        }
+      },
+    });
+
+    peer = new CastPeerSession({
+      role: 'receiver',
+      signaling,
+      iceServers: resolveIceServers(settings),
+      lockAfterPair: settings.lockAfterPair,
+      onRemotePeerPaired: (_id, device) => {
+        pairedDeviceName = device || 'Phone';
+        showCastView();
+        showToast(`${pairedDeviceName} paired · Code ${context.verifyCode}`);
+      },
+      onConnectionState: (state) => {
+        if (state === 'peer-disconnected') {
+          showToast(`${pairedDeviceName} disconnected`);
+          showPairingView();
+        } else if (state === 'failed') {
+          showToast('Connection interrupted — waiting for phone to reconnect');
+        }
+      },
+      onRemoteStream: async (stream) => {
+        if (!stream || stream.getTracks().length === 0) {
+          elRemoteVideo.srcObject = null;
+          if (activeStageMode === 'video') switchStageMode('standby');
+          return;
+        }
+        elRemoteVideo.srcObject = stream;
+        switchStageMode('video');
+        resetHudTimeout();
+
+        // Attempt autoplay with audio; gracefully fall back to muted + tap prompt if blocked
+        try {
+          elRemoteVideo.muted = isMuted;
+          await elRemoteVideo.play();
+        } catch {
+          elRemoteVideo.muted = true;
+          isMuted = true;
+          elHudMute.textContent = 'Muted';
+          elUnmutePrompt.classList.remove('hidden');
+          try {
+            await elRemoteVideo.play();
+          } catch {
+            // ignore
+          }
+        }
+
+        if (settings.autoFullscreen && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        }
+      },
+      onControlMessage: handleControlMessage,
+      onStats: ({ width, height, fps, rttMs, kbps }) => {
+        if (activeStageMode !== 'video') {
+          elCastStatsPill.textContent = rttMs != null ? `${rttMs} ms` : '';
+          return;
+        }
+        const parts = [];
+        if (width && height) parts.push(`${width}×${height}`);
+        if (fps) parts.push(`${fps}fps`);
+        if (kbps) parts.push(kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbps` : `${kbps} kbps`);
+        if (rttMs != null) parts.push(`${rttMs}ms`);
+        elCastStatsPill.textContent = parts.join(' · ');
+      },
+    });
+
+    peer.start();
+    signaling.start();
+  }
+
+  // Event wiring
+  root.querySelector('#btn-rotate-qr').addEventListener('click', () => {
+    startFreshSession();
+    showToast('Generated new private QR session');
+  });
+
+  root.querySelector('#btn-copy-link').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(getPairingUrl());
+      showToast('Private pairing link copied');
+    } catch {
+      showToast('Copy failed — use the QR code directly');
+    }
+  });
+
+  root.querySelector('#btn-open-local-tab').addEventListener('click', () => {
+    window.open(getPairingUrl(), '_blank', 'noopener');
+  });
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {
+        showToast('Fullscreen not supported in this browser');
+      });
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }
+
+  root.querySelector('#btn-fullscreen-top').addEventListener('click', toggleFullscreen);
+  root.querySelector('#hud-fs').addEventListener('click', toggleFullscreen);
+
+  root.querySelector('#hud-rotate').addEventListener('click', () => {
+    rotationDeg = (rotationDeg + 90) % 360;
+    applyTransforms();
+    resetHudTimeout();
+  });
+
+  root.querySelector('#hud-fit').addEventListener('click', () => {
+    fitCover = !fitCover;
+    applyTransforms();
+    resetHudTimeout();
+  });
+
+  root.querySelector('#hud-mute').addEventListener('click', () => {
+    setMuteState(!isMuted);
+    resetHudTimeout();
+  });
+
+  elUnmutePrompt.addEventListener('click', () => {
+    setMuteState(false);
+    elRemoteVideo.play().catch(() => {});
+  });
+
+  root.querySelector('#hud-pip').addEventListener('click', async () => {
+    if (!document.pictureInPictureEnabled || activeStageMode !== 'video') {
+      showToast('Start a video stream first to use Picture-in-Picture');
+      return;
+    }
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else {
+        await elRemoteVideo.requestPictureInPicture();
+      }
+    } catch {
+      showToast('Picture-in-Picture unavailable');
+    }
+  });
+
+  root.querySelector('#hud-disconnect').addEventListener('click', async () => {
+    await peer?.disconnect();
+    await startFreshSession();
+    showToast('Disconnected · Ready for new scan');
+  });
+
+  // Auto-hide HUD on mouse/touch movement
+  elCastStage.addEventListener('mousemove', resetHudTimeout);
+  elCastStage.addEventListener('pointerdown', resetHudTimeout);
+
+  // Resize board & rotation scaling on viewport change
+  const onResize = () => {
+    applyTransforms();
+    if (activeStageMode === 'board') {
+      resizeBoardCanvas();
+      redrawBoard();
+    }
+  };
+  window.addEventListener('resize', onResize);
+
+  // Re-acquire Wake Lock if tab becomes visible again
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      acquireWakeLock();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+
+  // Settings Modal
+  function openSettings() {
+    elOptLock.checked = settings.lockAfterPair;
+    elOptAutoFs.checked = settings.autoFullscreen;
+    elOptBroker.value = settings.customBroker;
+    elOptIce.value = settings.customIce;
+    elModal.classList.remove('hidden');
+  }
+
+  function closeSettings() {
+    elModal.classList.add('hidden');
+  }
+
+  root.querySelector('#btn-settings').addEventListener('click', openSettings);
+  root.querySelector('#btn-close-settings').addEventListener('click', closeSettings);
+  elModal.addEventListener('click', (e) => {
+    if (e.target === elModal) closeSettings();
+  });
+
+  root.querySelector('#btn-reset-settings').addEventListener('click', () => {
+    elOptLock.checked = true;
+    elOptAutoFs.checked = false;
+    elOptBroker.value = '';
+    elOptIce.value = '';
+  });
+
+  root.querySelector('#btn-save-settings').addEventListener('click', () => {
+    settings = {
+      lockAfterPair: elOptLock.checked,
+      autoFullscreen: elOptAutoFs.checked,
+      customBroker: elOptBroker.value.trim(),
+      customIce: elOptIce.value.trim(),
+    };
+    saveSettings(settings);
+    closeSettings();
+    startFreshSession();
+    showToast('Settings saved · QR rotated');
+  });
+
+  // Boot receiver
+  acquireWakeLock();
+  startFreshSession();
+
+  return () => {
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('visibilitychange', onVisibility);
+    clearTimeout(hudTimer);
+    wakeLock?.release?.().catch(() => {});
+    peer?.close();
+    signaling?.close();
+  };
+}

@@ -1,0 +1,756 @@
+/**
+ * Phone Sender Controller (opened automatically when scanning the private QR code).
+ *
+ * Supports 4 real-world casting modes across iOS, Android, tablets, and desktops:
+ * 1. Mirror Screen (getDisplayMedia with graceful mobile browser capability detection)
+ * 2. Live Camera (getUserMedia with front/rear flip, HD quality, audio)
+ * 3. Cast Photos & Videos (full-res chunked DataChannel photos + live video captureStream)
+ * 4. Live Whiteboard & Web/YouTube/Text Card Casting
+ */
+
+import { generatePeerId, deriveSessionContext } from './crypto.js';
+import {
+  EncryptedSignaling,
+  DEFAULT_BROKERS,
+  loadSettings,
+  resolveIceServers,
+} from './signaling.js';
+import { CastPeerSession } from './webrtc.js';
+
+export async function mountSender(root, { secret, showToast, onExitToReceiver }) {
+  const settings = loadSettings();
+  const context = await deriveSessionContext(secret);
+
+  const supportsScreenShare = Boolean(
+    navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function'
+  );
+
+  let signaling = null;
+  let peer = null;
+  let activeMode = supportsScreenShare ? 'mirror' : 'media';
+  let activeStream = null;
+  let activeCastType = null; // 'mirror' | 'camera' | 'video-file' | 'photo' | 'board' | 'card' | null
+  let facingMode = 'environment';
+  let cameraQuality = '1080';
+  let includeAudio = true;
+
+  // Media gallery state
+  const mediaItems = []; // { id, kind: 'image'|'video', name, url, file }
+  let activeMediaIndex = -1;
+  let videoCanvasLoopId = null;
+
+  // Whiteboard state
+  let boardLight = false;
+  let penColor = '#F5F4F0';
+  let penSize = 0.005;
+  let drawing = false;
+  let lastPt = null;
+
+  root.innerHTML = `
+    <div class="sender-shell" id="sender-shell">
+      <header class="sender-header">
+        <div class="sender-conn">
+          <span class="status-dot pending" id="sender-status-dot"></span>
+          <div class="sender-conn-meta">
+            <span class="sender-conn-title" id="sender-status-title">Pairing with display…</span>
+            <span class="sender-conn-sub">Code ${context.verifyCode} · E2EE</span>
+          </div>
+        </div>
+        <button type="button" class="btn btn-danger" id="btn-sender-disconnect">Disconnect</button>
+      </header>
+
+      <nav class="mode-tabs" role="tablist" aria-label="Casting modes">
+        <button type="button" class="mode-tab" data-mode="mirror" role="tab">Mirror</button>
+        <button type="button" class="mode-tab" data-mode="camera" role="tab">Camera</button>
+        <button type="button" class="mode-tab" data-mode="media" role="tab">Media</button>
+        <button type="button" class="mode-tab" data-mode="board" role="tab">Board</button>
+      </nav>
+
+      <!-- MODE 1: Screen Mirror -->
+      <section class="sender-panel hidden" id="panel-mirror">
+        <h1 class="panel-heading">Mirror Display</h1>
+        <p class="panel-desc">Stream your entire screen or an app window directly to the paired display over encrypted WebRTC.</p>
+
+        <div class="capability-note ${supportsScreenShare ? 'hidden' : ''}" id="mirror-unsupported-note">
+          <strong>Mobile browser screen-capture restriction</strong>
+          iOS Safari and most mobile Chrome builds do not expose OS-level screen mirroring to web pages for privacy. You can cast immediately using <b>Media</b> (photos/videos), <b>Camera</b>, or <b>Board</b> right now — or open this link in a desktop browser / screen-capture-enabled browser.
+        </div>
+
+        <div class="preview-box" id="mirror-preview-box">
+          <video id="mirror-preview" autoplay playsinline muted class="hidden"></video>
+          <div class="preview-placeholder" id="mirror-placeholder">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <span>No active screen mirror</span>
+          </div>
+        </div>
+
+        <div class="option-row">
+          <span>Include system / tab audio</span>
+          <input type="checkbox" id="opt-mirror-audio" checked />
+        </div>
+
+        <div class="action-stack">
+          <button type="button" class="btn btn-primary btn-lg" id="btn-start-mirror" ${supportsScreenShare ? '' : 'disabled'}>
+            Start Screen Mirror
+          </button>
+          ${
+            supportsScreenShare
+              ? ''
+              : `<div class="action-row">
+                  <button type="button" class="btn btn-secondary" id="btn-jump-media">Cast Photos / Video</button>
+                  <button type="button" class="btn btn-secondary" id="btn-jump-camera">Use Live Camera</button>
+                </div>`
+          }
+        </div>
+      </section>
+
+      <!-- MODE 2: Live Camera -->
+      <section class="sender-panel hidden" id="panel-camera">
+        <h1 class="panel-heading">Live Camera Cast</h1>
+        <p class="panel-desc">Stream your rear or front camera live at up to 1080p — works natively on iOS and Android.</p>
+
+        <div class="preview-box">
+          <video id="camera-preview" autoplay playsinline muted class="hidden"></video>
+          <div class="preview-placeholder" id="camera-placeholder">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span>Camera preview appears here</span>
+          </div>
+        </div>
+
+        <div class="option-row">
+          <span>Quality</span>
+          <select id="opt-camera-quality">
+            <option value="720">720p HD</option>
+            <option value="1080" selected>1080p Full HD</option>
+          </select>
+        </div>
+
+        <div class="option-row">
+          <span>Include microphone audio</span>
+          <input type="checkbox" id="opt-camera-audio" checked />
+        </div>
+
+        <div class="action-row">
+          <button type="button" class="btn btn-primary btn-lg" id="btn-start-camera">Start Camera</button>
+          <button type="button" class="btn btn-secondary btn-lg" id="btn-flip-camera">Flip Lens</button>
+        </div>
+      </section>
+
+      <!-- MODE 3: Cast Photos & Videos -->
+      <section class="sender-panel hidden" id="panel-media">
+        <h1 class="panel-heading">Cast Photos &amp; Videos</h1>
+        <p class="panel-desc">Pick photos or videos from your phone to cast directly to the big screen over your encrypted link.</p>
+
+        <label class="file-drop" id="media-drop">
+          <input type="file" id="media-file-input" accept="image/*,video/*" multiple />
+          <strong>Tap to select photos or videos</strong>
+          <span class="field-hint">Transfers peer-to-peer · Nothing is uploaded to any cloud</span>
+        </label>
+
+        <div class="media-thumbs hidden" id="media-thumbs"></div>
+
+        <div class="action-row hidden" id="photo-nav-row">
+          <button type="button" class="btn btn-secondary" id="btn-photo-prev">← Previous</button>
+          <button type="button" class="btn btn-secondary" id="btn-photo-next">Next →</button>
+        </div>
+
+        <!-- Local video player driving captureStream() to the big screen -->
+        <div class="video-scrubber hidden" id="video-cast-controls">
+          <video id="local-cast-video" playsinline controls style="width:100%;max-height:180px;border-radius:8px;background:#000;"></video>
+          <div class="field-hint" id="video-cast-status">Streaming video to paired display…</div>
+        </div>
+      </section>
+
+      <!-- MODE 4: Live Whiteboard & Text / YouTube Cast -->
+      <section class="sender-panel hidden" id="panel-board">
+        <h1 class="panel-heading">Live Board &amp; Cast Card</h1>
+        <p class="panel-desc">Sketch live on the big screen or cast a YouTube link or announcement note.</p>
+
+        <div class="board-pad-wrap" id="board-pad-wrap">
+          <canvas class="board-pad" id="sender-board"></canvas>
+        </div>
+
+        <div class="swatch-row">
+          <div class="swatches" id="board-swatches">
+            <button type="button" class="swatch active" data-color="#F5F4F0" style="background:#F5F4F0" aria-label="Ivory ink"></button>
+            <button type="button" class="swatch" data-color="#E5484D" style="background:#E5484D" aria-label="Red ink"></button>
+            <button type="button" class="swatch" data-color="#E5A93C" style="background:#E5A93C" aria-label="Amber ink"></button>
+            <button type="button" class="swatch" data-color="#22C58B" style="background:#22C58B" aria-label="Emerald ink"></button>
+            <button type="button" class="swatch" data-color="#38BDF8" style="background:#38BDF8" aria-label="Sky ink"></button>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-secondary" id="btn-board-theme">Light Board</button>
+            <button type="button" class="btn btn-secondary" id="btn-board-clear">Clear</button>
+          </div>
+        </div>
+
+        <div class="field-group" style="margin-top:6px;">
+          <label for="cast-card-input">Cast YouTube Link or Full-Screen Text</label>
+          <textarea class="cast-input" id="cast-card-input" rows="2" placeholder="Paste a YouTube URL or type a message for the display…"></textarea>
+          <button type="button" class="btn btn-primary" id="btn-cast-card">Cast to Display</button>
+        </div>
+      </section>
+
+      <!-- Persistent Display Remote Dock -->
+      <footer class="remote-dock" aria-label="Display remote controls">
+        <button type="button" class="remote-btn" id="rem-rotate">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          Rotate 90°
+        </button>
+        <button type="button" class="remote-btn" id="rem-fit">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+          Fit / Fill
+        </button>
+        <button type="button" class="remote-btn" id="rem-mute">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+          Mute TV
+        </button>
+        <button type="button" class="remote-btn danger" id="rem-stop">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          Stop Cast
+        </button>
+      </footer>
+    </div>
+  `;
+
+  // DOM handles
+  const elStatusDot = root.querySelector('#sender-status-dot');
+  const elStatusTitle = root.querySelector('#sender-status-title');
+  const tabBtns = Array.from(root.querySelectorAll('.mode-tab'));
+  const panels = {
+    mirror: root.querySelector('#panel-mirror'),
+    camera: root.querySelector('#panel-camera'),
+    media: root.querySelector('#panel-media'),
+    board: root.querySelector('#panel-board'),
+  };
+
+  const elMirrorPreview = root.querySelector('#mirror-preview');
+  const elMirrorPlaceholder = root.querySelector('#mirror-placeholder');
+  const elBtnStartMirror = root.querySelector('#btn-start-mirror');
+  const elOptMirrorAudio = root.querySelector('#opt-mirror-audio');
+
+  const elCameraPreview = root.querySelector('#camera-preview');
+  const elCameraPlaceholder = root.querySelector('#camera-placeholder');
+  const elBtnStartCamera = root.querySelector('#btn-start-camera');
+  const elOptCameraQuality = root.querySelector('#opt-camera-quality');
+  const elOptCameraAudio = root.querySelector('#opt-camera-audio');
+
+  const elMediaInput = root.querySelector('#media-file-input');
+  const elMediaThumbs = root.querySelector('#media-thumbs');
+  const elPhotoNavRow = root.querySelector('#photo-nav-row');
+  const elVideoControls = root.querySelector('#video-cast-controls');
+  const elLocalVideo = root.querySelector('#local-cast-video');
+
+  const elBoardWrap = root.querySelector('#board-pad-wrap');
+  const elSenderBoard = root.querySelector('#sender-board');
+  const elBtnBoardTheme = root.querySelector('#btn-board-theme');
+  const elCardInput = root.querySelector('#cast-card-input');
+
+  function setMode(mode) {
+    activeMode = mode;
+    for (const btn of tabBtns) {
+      const isAct = btn.dataset.mode === mode;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', String(isAct));
+    }
+    for (const [k, panel] of Object.entries(panels)) {
+      panel.classList.toggle('hidden', k !== mode);
+    }
+    if (mode === 'board') {
+      resizeSenderBoard();
+      peer?.sendControl({ kind: 'board-open', light: boardLight });
+    }
+  }
+
+  function updateStatusUI(state) {
+    if (state === 'connected') {
+      elStatusDot.className = `status-dot ${activeCastType ? 'live' : 'ready'}`;
+      elStatusTitle.textContent = activeCastType ? 'Casting live to display' : 'Connected to display';
+    } else if (state === 'busy') {
+      elStatusDot.className = 'status-dot live';
+      elStatusTitle.textContent = 'Display already locked to another phone';
+      showToast('This display is locked to another device. Rotate its QR code to pair.');
+    } else if (state === 'peer-disconnected') {
+      elStatusDot.className = 'status-dot';
+      elStatusTitle.textContent = 'Display ended the session';
+      stopActiveMedia(false);
+    } else if (state === 'connecting' || state === 'new') {
+      elStatusDot.className = 'status-dot pending';
+      elStatusTitle.textContent = 'Connecting encrypted link…';
+    } else if (state === 'failed' || state === 'disconnected') {
+      elStatusDot.className = 'status-dot pending';
+      elStatusTitle.textContent = 'Reconnecting…';
+    }
+  }
+
+  async function stopActiveMedia(notifyReceiver = true) {
+    if (videoCanvasLoopId) {
+      cancelAnimationFrame(videoCanvasLoopId);
+      videoCanvasLoopId = null;
+    }
+
+    if (activeStream) {
+      for (const t of activeStream.getTracks()) {
+        try { t.stop(); } catch { /* ignore */ }
+      }
+      activeStream = null;
+    }
+
+    elMirrorPreview.srcObject = null;
+    elMirrorPreview.classList.add('hidden');
+    elMirrorPlaceholder.classList.remove('hidden');
+    elBtnStartMirror.textContent = 'Start Screen Mirror';
+
+    elCameraPreview.srcObject = null;
+    elCameraPreview.classList.add('hidden');
+    elCameraPlaceholder.classList.remove('hidden');
+    elBtnStartCamera.textContent = 'Start Camera';
+
+    elLocalVideo.pause();
+    elVideoControls.classList.add('hidden');
+
+    activeCastType = null;
+    await peer?.setOutboundStream(null);
+    if (notifyReceiver) {
+      peer?.sendControl({ kind: 'stop-cast' });
+    }
+    if (peer?.pc?.connectionState === 'connected') {
+      updateStatusUI('connected');
+    }
+  }
+
+  // ---- Mode 1: Screen Mirror ----
+  async function startScreenMirror() {
+    if (activeCastType === 'mirror') {
+      await stopActiveMedia(true);
+      showToast('Screen mirroring stopped');
+      return;
+    }
+    if (!supportsScreenShare) {
+      showToast('Screen capture is not supported in this mobile browser');
+      return;
+    }
+
+    try {
+      await stopActiveMedia(false);
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          frameRate: { ideal: 60, max: 60 },
+          cursor: 'always',
+        },
+        audio: elOptMirrorAudio.checked,
+      });
+
+      activeStream = stream;
+      activeCastType = 'mirror';
+      elMirrorPreview.srcObject = stream;
+      elMirrorPreview.classList.remove('hidden');
+      elMirrorPlaceholder.classList.add('hidden');
+      elBtnStartMirror.textContent = 'Stop Mirroring';
+
+      const vTrack = stream.getVideoTracks()[0];
+      if (vTrack) {
+        vTrack.onended = () => {
+          stopActiveMedia(true);
+        };
+      }
+
+      await peer.setOutboundStream(stream);
+      updateStatusUI('connected');
+      showToast('Mirroring screen to display');
+    } catch (err) {
+      if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
+        showToast('Could not start screen capture on this device');
+      }
+    }
+  }
+
+  // ---- Mode 2: Live Camera ----
+  async function startCameraCast() {
+    if (activeCastType === 'camera') {
+      await stopActiveMedia(true);
+      showToast('Camera cast stopped');
+      return;
+    }
+
+    try {
+      await stopActiveMedia(false);
+      const height = elOptCameraQuality.value === '1080' ? 1080 : 720;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facingMode },
+          height: { ideal: height },
+          frameRate: { ideal: 30, max: 60 },
+        },
+        audio: elOptCameraAudio.checked,
+      });
+
+      activeStream = stream;
+      activeCastType = 'camera';
+      elCameraPreview.srcObject = stream;
+      elCameraPreview.classList.remove('hidden');
+      elCameraPlaceholder.classList.add('hidden');
+      elBtnStartCamera.textContent = 'Stop Camera';
+
+      await peer.setOutboundStream(stream);
+      updateStatusUI('connected');
+      showToast('Casting live camera');
+    } catch (err) {
+      showToast(
+        err?.name === 'NotAllowedError'
+          ? 'Camera permission denied'
+          : 'Unable to access camera'
+      );
+    }
+  }
+
+  // ---- Mode 3: Photos & Videos ----
+  function compressPhotoToDataUrl(file, maxDim = 2160) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const objUrl = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        let { naturalWidth: w, naturalHeight: h } = img;
+        if (w > maxDim || h > maxDim) {
+          const ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.round(w * ratio);
+          h = Math.round(h * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.88));
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('Could not decode image'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  async function castMediaItem(index) {
+    const item = mediaItems[index];
+    if (!item) return;
+    activeMediaIndex = index;
+    renderMediaThumbs();
+
+    if (item.kind === 'image') {
+      await stopActiveMedia(false);
+      activeCastType = 'photo';
+      elPhotoNavRow.classList.toggle('hidden', mediaItems.filter((m) => m.kind === 'image').length < 2);
+      try {
+        showToast(`Sending ${item.name}…`);
+        const dataUrl = await compressPhotoToDataUrl(item.file);
+        await peer.sendPhotoChunked({
+          id: item.id,
+          name: item.name,
+          mime: 'image/jpeg',
+          dataUrl,
+        });
+        updateStatusUI('connected');
+        showToast('Photo displayed on screen');
+      } catch (err) {
+        showToast(err.message || 'Failed to send photo');
+      }
+      return;
+    }
+
+    if (item.kind === 'video') {
+      await stopActiveMedia(false);
+      elPhotoNavRow.classList.add('hidden');
+      elVideoControls.classList.remove('hidden');
+      elLocalVideo.src = item.url;
+      elLocalVideo.muted = false;
+
+      try {
+        await elLocalVideo.play();
+      } catch {
+        elLocalVideo.muted = true;
+        await elLocalVideo.play().catch(() => {});
+      }
+
+      // Prefer native captureStream(); fall back to canvas captureStream for iOS Safari
+      let stream = null;
+      if (typeof elLocalVideo.captureStream === 'function') {
+        stream = elLocalVideo.captureStream();
+      } else if (typeof elLocalVideo.mozCaptureStream === 'function') {
+        stream = elLocalVideo.mozCaptureStream();
+      } else {
+        const c = document.createElement('canvas');
+        c.width = elLocalVideo.videoWidth || 1280;
+        c.height = elLocalVideo.videoHeight || 720;
+        const ctx = c.getContext('2d');
+        const pump = () => {
+          if (!elLocalVideo.paused && !elLocalVideo.ended) {
+            ctx.drawImage(elLocalVideo, 0, 0, c.width, c.height);
+          }
+          videoCanvasLoopId = requestAnimationFrame(pump);
+        };
+        pump();
+        stream = c.captureStream(30);
+      }
+
+      activeStream = stream;
+      activeCastType = 'video-file';
+      await peer.setOutboundStream(stream);
+      updateStatusUI('connected');
+      showToast(`Casting video: ${item.name}`);
+    }
+  }
+
+  function renderMediaThumbs() {
+    elMediaThumbs.innerHTML = '';
+    elMediaThumbs.classList.toggle('hidden', mediaItems.length === 0);
+
+    mediaItems.forEach((item, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `media-thumb ${idx === activeMediaIndex ? 'active' : ''}`;
+      btn.setAttribute('aria-label', `Cast ${item.name}`);
+
+      if (item.kind === 'image') {
+        const img = document.createElement('img');
+        img.src = item.url;
+        img.alt = item.name;
+        btn.appendChild(img);
+      } else {
+        const vid = document.createElement('video');
+        vid.src = item.url;
+        vid.muted = true;
+        vid.preload = 'metadata';
+        btn.appendChild(vid);
+        const badge = document.createElement('span');
+        badge.className = 'media-thumb-badge';
+        badge.textContent = 'VIDEO';
+        btn.appendChild(badge);
+      }
+
+      btn.addEventListener('click', () => castMediaItem(idx));
+      elMediaThumbs.appendChild(btn);
+    });
+  }
+
+  // ---- Mode 4: Live Whiteboard ----
+  function resizeSenderBoard() {
+    const rect = elBoardWrap.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (rect.width <= 0 || rect.height <= 0) return;
+    elSenderBoard.width = Math.floor(rect.width * dpr);
+    elSenderBoard.height = Math.floor(rect.height * dpr);
+  }
+
+  function getNormPoint(evt) {
+    const rect = elSenderBoard.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (evt.clientY - rect.top) / rect.height)),
+    };
+  }
+
+  function drawLocalSegment(stroke) {
+    const ctx = elSenderBoard.getContext('2d');
+    if (!ctx) return;
+    const w = elSenderBoard.width;
+    const h = elSenderBoard.height;
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = Math.max(2, stroke.size * Math.min(w, h));
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(stroke.x0 * w, stroke.y0 * h);
+    ctx.lineTo(stroke.x1 * w, stroke.y1 * h);
+    ctx.stroke();
+  }
+
+  elSenderBoard.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    elSenderBoard.setPointerCapture(e.pointerId);
+    drawing = true;
+    lastPt = getNormPoint(e);
+    activeCastType = 'board';
+  });
+
+  elSenderBoard.addEventListener('pointermove', (e) => {
+    if (!drawing || !lastPt) return;
+    const pt = getNormPoint(e);
+    const stroke = {
+      x0: lastPt.x,
+      y0: lastPt.y,
+      x1: pt.x,
+      y1: pt.y,
+      color: penColor,
+      size: penSize,
+    };
+    drawLocalSegment(stroke);
+    peer?.sendControl({ kind: 'board-stroke', stroke });
+    lastPt = pt;
+  });
+
+  const endDraw = () => {
+    drawing = false;
+    lastPt = null;
+  };
+  elSenderBoard.addEventListener('pointerup', endDraw);
+  elSenderBoard.addEventListener('pointercancel', endDraw);
+
+  root.querySelector('#board-swatches').addEventListener('click', (e) => {
+    const sw = e.target.closest('.swatch');
+    if (!sw) return;
+    penColor = sw.dataset.color;
+    root.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('active', s === sw));
+  });
+
+  elBtnBoardTheme.addEventListener('click', () => {
+    boardLight = !boardLight;
+    elBoardWrap.classList.toggle('board-light', boardLight);
+    elBtnBoardTheme.textContent = boardLight ? 'Dark Board' : 'Light Board';
+    if (boardLight && penColor === '#F5F4F0') {
+      penColor = '#0B0C0E';
+    } else if (!boardLight && penColor === '#0B0C0E') {
+      penColor = '#F5F4F0';
+    }
+    peer?.sendControl({ kind: 'board-theme', light: boardLight });
+  });
+
+  root.querySelector('#btn-board-clear').addEventListener('click', () => {
+    const ctx = elSenderBoard.getContext('2d');
+    ctx?.clearRect(0, 0, elSenderBoard.width, elSenderBoard.height);
+    peer?.sendControl({ kind: 'board-clear' });
+  });
+
+  root.querySelector('#btn-cast-card').addEventListener('click', async () => {
+    const text = elCardInput.value.trim();
+    if (!text) {
+      showToast('Enter a YouTube link or message first');
+      return;
+    }
+    await stopActiveMedia(false);
+    activeCastType = 'card';
+    peer?.sendControl({ kind: 'card-show', text });
+    updateStatusUI('connected');
+    showToast('Casted to display');
+  });
+
+  // Event bindings
+  tabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  });
+
+  elBtnStartMirror.addEventListener('click', startScreenMirror);
+  root.querySelector('#btn-jump-media')?.addEventListener('click', () => setMode('media'));
+  root.querySelector('#btn-jump-camera')?.addEventListener('click', () => setMode('camera'));
+
+  elBtnStartCamera.addEventListener('click', startCameraCast);
+  root.querySelector('#btn-flip-camera').addEventListener('click', async () => {
+    facingMode = facingMode === 'environment' ? 'user' : 'environment';
+    if (activeCastType === 'camera') {
+      await stopActiveMedia(false);
+      await startCameraCast();
+    } else {
+      showToast(`Lens set to ${facingMode === 'environment' ? 'Rear' : 'Front'}`);
+    }
+  });
+
+  elMediaInput.addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    const startIdx = mediaItems.length;
+    for (const file of files) {
+      const kind = file.type.startsWith('video/') ? 'video' : 'image';
+      mediaItems.push({
+        id: `m_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+        kind,
+        name: file.name,
+        url: URL.createObjectURL(file),
+        file,
+      });
+    }
+    renderMediaThumbs();
+    await castMediaItem(startIdx);
+    elMediaInput.value = '';
+  });
+
+  root.querySelector('#btn-photo-prev').addEventListener('click', () => {
+    if (mediaItems.length === 0) return;
+    const nextIdx = (activeMediaIndex - 1 + mediaItems.length) % mediaItems.length;
+    castMediaItem(nextIdx);
+  });
+
+  root.querySelector('#btn-photo-next').addEventListener('click', () => {
+    if (mediaItems.length === 0) return;
+    const nextIdx = (activeMediaIndex + 1) % mediaItems.length;
+    castMediaItem(nextIdx);
+  });
+
+  // Remote Dock
+  root.querySelector('#rem-rotate').addEventListener('click', () => {
+    peer?.sendControl({ kind: 'rotate' });
+  });
+  root.querySelector('#rem-fit').addEventListener('click', () => {
+    peer?.sendControl({ kind: 'fit-toggle' });
+  });
+  root.querySelector('#rem-mute').addEventListener('click', () => {
+    peer?.sendControl({ kind: 'mute-toggle' });
+  });
+  root.querySelector('#rem-stop').addEventListener('click', async () => {
+    await stopActiveMedia(true);
+    showToast('Stopped casting');
+  });
+
+  root.querySelector('#btn-sender-disconnect').addEventListener('click', async () => {
+    await stopActiveMedia(true);
+    await peer?.disconnect();
+    signaling?.close();
+    sessionStorage.removeItem('qrcast_active_secret');
+    onExitToReceiver();
+  });
+
+  // Start signaling & WebRTC peer
+  const brokers = settings.customBroker
+    ? [settings.customBroker, ...DEFAULT_BROKERS]
+    : DEFAULT_BROKERS;
+
+  const peerId = generatePeerId('tx');
+  signaling = new EncryptedSignaling({
+    context,
+    peerId,
+    brokers,
+    onMessage: (msg) => peer?.handleSignal(msg),
+  });
+
+  peer = new CastPeerSession({
+    role: 'sender',
+    signaling,
+    iceServers: resolveIceServers(settings),
+    onRemotePeerPaired: () => {
+      updateStatusUI('connecting');
+    },
+    onConnectionState: (state) => {
+      updateStatusUI(state);
+    },
+  });
+
+  setMode(activeMode);
+  peer.start();
+  signaling.start();
+
+  // Clean up when page unloads
+  const onUnload = () => {
+    try { peer?.disconnect(); } catch { /* ignore */ }
+  };
+  window.addEventListener('pagehide', onUnload);
+
+  return () => {
+    window.removeEventListener('pagehide', onUnload);
+    stopActiveMedia(false);
+    for (const item of mediaItems) {
+      URL.revokeObjectURL(item.url);
+    }
+    peer?.close();
+    signaling?.close();
+  };
+}

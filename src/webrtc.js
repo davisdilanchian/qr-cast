@@ -1,0 +1,472 @@
+/**
+ * WebRTC Perfect Negotiation peer session for low-latency screen mirroring,
+ * live camera streaming, high-resolution chunked photo casting, and remote control.
+ */
+
+export class CastPeerSession {
+  /**
+   * @param {{
+   *   role: 'receiver' | 'sender',
+   *   signaling: import('./signaling.js').EncryptedSignaling,
+   *   iceServers: RTCIceServer[],
+   *   lockAfterPair?: boolean,
+   *   onConnectionState?: (state: string) => void,
+   *   onRemotePeerPaired?: (remotePeerId: string, deviceName?: string) => void,
+   *   onRemoteStream?: (stream: MediaStream | null) => void,
+   *   onControlMessage?: (msg: object) => void,
+   *   onStats?: (stats: object) => void,
+   * }} opts
+   */
+  constructor(opts) {
+    this.role = opts.role;
+    this.polite = opts.role === 'receiver';
+    this.signaling = opts.signaling;
+    this.iceServers = opts.iceServers;
+    this.lockAfterPair = opts.lockAfterPair !== false;
+
+    this.onConnectionState = opts.onConnectionState || (() => {});
+    this.onRemotePeerPaired = opts.onRemotePeerPaired || (() => {});
+    this.onRemoteStream = opts.onRemoteStream || (() => {});
+    this.onControlMessage = opts.onControlMessage || (() => {});
+    this.onStats = opts.onStats || (() => {});
+
+    this.pc = null;
+    this.dc = null;
+    this.remotePeerId = null;
+    this.makingOffer = false;
+    this.ignoreOffer = false;
+    this.isSettingRemoteAnswerPending = false;
+    this.activeSenders = [];
+    this.remoteStream = null;
+    this.statsTimer = null;
+    this.prevBytes = 0;
+    this.prevStatsTs = 0;
+    this.helloTimer = null;
+    this.closed = false;
+  }
+
+  start() {
+    this._createPeerConnection();
+
+    if (this.role === 'sender') {
+      // Sender creates the reliable control DataChannel so the P2P link comes up
+      // immediately on QR scan (even before the user picks Mirror/Camera/Media).
+      const dc = this.pc.createDataChannel('qrcast-control', { ordered: true });
+      this._attachDataChannel(dc);
+
+      // Announce presence until receiver acknowledges
+      const sendHello = () => {
+        if (this.closed || this.remotePeerId) return;
+        this.signaling.send('hello', {
+          role: 'sender',
+          device: detectDeviceLabel(),
+        });
+      };
+      sendHello();
+      this.helloTimer = setInterval(sendHello, 1800);
+    }
+  }
+
+  /**
+   * Handle an already-authenticated signaling message from EncryptedSignaling.
+   */
+  async handleSignal(msg) {
+    if (this.closed) return;
+
+    // Enforce 1-to-1 private lock once paired on receiver
+    if (this.role === 'receiver' && this.lockAfterPair && this.remotePeerId && msg.from !== this.remotePeerId) {
+      if (msg.type === 'hello') {
+        await this.signaling.send('busy', { target: msg.from });
+      }
+      return;
+    }
+
+    if (msg.type === 'busy' && this.role === 'sender') {
+      if (!msg.data?.target || msg.data.target === this.signaling.peerId) {
+        this.onConnectionState('busy');
+      }
+      return;
+    }
+
+    if (msg.type === 'bye') {
+      if (msg.from === this.remotePeerId) {
+        this.onConnectionState('peer-disconnected');
+        if (this.role === 'receiver') {
+          this.resetForNextPeer();
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'hello' && this.role === 'receiver') {
+      this.remotePeerId = msg.from;
+      this.onRemotePeerPaired(msg.from, msg.data?.device || 'Phone');
+      await this.signaling.send('ready', { target: msg.from });
+      return;
+    }
+
+    if (msg.type === 'ready' && this.role === 'sender') {
+      if (!this.remotePeerId) {
+        this.remotePeerId = msg.from;
+        clearInterval(this.helloTimer);
+        this.onRemotePeerPaired(msg.from, 'Display');
+        await this._negotiate();
+      }
+      return;
+    }
+
+    if (!this.pc) return;
+
+    if (msg.type === 'description') {
+      const description = msg.data?.description;
+      if (!description) return;
+      try {
+        const readyForOffer =
+          !this.makingOffer &&
+          (this.pc.signalingState === 'stable' || this.isSettingRemoteAnswerPending);
+        const offerCollision = description.type === 'offer' && !readyForOffer;
+
+        this.ignoreOffer = !this.polite && offerCollision;
+        if (this.ignoreOffer) return;
+
+        this.isSettingRemoteAnswerPending = description.type === 'answer';
+        await this.pc.setRemoteDescription(description);
+        this.isSettingRemoteAnswerPending = false;
+
+        if (description.type === 'offer') {
+          await this.pc.setLocalDescription();
+          await this.signaling.send('description', {
+            description: this.pc.localDescription,
+          });
+        }
+      } catch (err) {
+        console.warn('[WebRTC] description error:', err);
+      }
+      return;
+    }
+
+    if (msg.type === 'candidate') {
+      const candidate = msg.data?.candidate;
+      if (!candidate) return;
+      try {
+        await this.pc.addIceCandidate(candidate);
+      } catch (err) {
+        if (!this.ignoreOffer) {
+          console.warn('[WebRTC] ICE candidate error:', err);
+        }
+      }
+    }
+  }
+
+  /**
+   * Sender: attach a MediaStream (screen mirror, camera, or captured video) to cast.
+   * Replaces any previously attached media stream cleanly.
+   * @param {MediaStream | null} stream
+   */
+  async setOutboundStream(stream) {
+    if (!this.pc) return;
+
+    // Remove previous senders
+    for (const sender of this.activeSenders) {
+      try {
+        this.pc.removeTrack(sender);
+      } catch {
+        // ignore
+      }
+    }
+    this.activeSenders = [];
+
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        const sender = this.pc.addTrack(track, stream);
+        this.activeSenders.push(sender);
+
+        // Prefer crisp high-motion screen/video bitrate when supported
+        if (track.kind === 'video' && sender.getParameters && sender.setParameters) {
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.encodings[0].maxBitrate = 6_000_000; // up to 6 Mbps LAN/Wi-Fi
+            await sender.setParameters(params);
+          } catch {
+            // Optional hint; ignore on browsers that disallow setParameters here
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Send a structured control/media/board message over the encrypted DataChannel.
+   * @param {object} obj
+   * @returns {boolean}
+   */
+  sendControl(obj) {
+    if (!this.dc || this.dc.readyState !== 'open') return false;
+    try {
+      this.dc.send(JSON.stringify(obj));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Send a large base64 data URL (e.g., high-res photo) in 16KB DataChannel chunks
+   * with backpressure control so it never overflows SCTP send buffers.
+   * @param {{ id: string, name: string, mime: string, dataUrl: string }} photo
+   * @param {(progress: number) => void} [onProgress]
+   */
+  async sendPhotoChunked(photo, onProgress) {
+    if (!this.dc || this.dc.readyState !== 'open') {
+      throw new Error('Display connection is not ready');
+    }
+    const chunkSize = 14000;
+    const total = Math.ceil(photo.dataUrl.length / chunkSize);
+
+    this.sendControl({
+      kind: 'photo-start',
+      id: photo.id,
+      name: photo.name,
+      mime: photo.mime,
+      total,
+    });
+
+    for (let i = 0; i < total; i++) {
+      // Respect DataChannel backpressure
+      while (this.dc && this.dc.bufferedAmount > 256 * 1024) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      if (!this.dc || this.dc.readyState !== 'open') {
+        throw new Error('Connection lost while sending photo');
+      }
+      const chunk = photo.dataUrl.slice(i * chunkSize, (i + 1) * chunkSize);
+      this.sendControl({
+        kind: 'photo-chunk',
+        id: photo.id,
+        index: i,
+        chunk,
+      });
+      if (onProgress) onProgress((i + 1) / total);
+    }
+
+    this.sendControl({ kind: 'photo-end', id: photo.id });
+  }
+
+  /**
+   * Gracefully notify peer and shut down WebRTC resources.
+   */
+  async disconnect() {
+    if (this.closed) return;
+    try {
+      this.sendControl({ kind: 'bye' });
+      await this.signaling.send('bye', {});
+    } catch {
+      // ignore
+    }
+    this.close();
+  }
+
+  /**
+   * Receiver-side reset when a paired phone leaves, ready for the next scan
+   * without forcing a page reload.
+   */
+  resetForNextPeer() {
+    this._stopStats();
+    this.remotePeerId = null;
+    this.remoteStream = null;
+    this.onRemoteStream(null);
+    if (this.dc) {
+      try { this.dc.close(); } catch { /* ignore */ }
+      this.dc = null;
+    }
+    if (this.pc) {
+      try { this.pc.close(); } catch { /* ignore */ }
+      this.pc = null;
+    }
+    if (!this.closed) {
+      this._createPeerConnection();
+    }
+  }
+
+  close() {
+    this.closed = true;
+    clearInterval(this.helloTimer);
+    this._stopStats();
+    if (this.dc) {
+      try { this.dc.close(); } catch { /* ignore */ }
+      this.dc = null;
+    }
+    if (this.pc) {
+      try { this.pc.close(); } catch { /* ignore */ }
+      this.pc = null;
+    }
+  }
+
+  _createPeerConnection() {
+    const pc = new RTCPeerConnection({
+      iceServers: this.iceServers,
+      bundlePolicy: 'max-bundle',
+    });
+    this.pc = pc;
+    this.activeSenders = [];
+    this.remoteStream = new MediaStream();
+
+    pc.onnegotiationneeded = async () => {
+      if (!this.remotePeerId) return;
+      await this._negotiate();
+    };
+
+    pc.onicecandidate = ({ candidate }) => {
+      if (candidate && this.remotePeerId) {
+        this.signaling.send('candidate', { candidate });
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      const state = pc.connectionState;
+      this.onConnectionState(state);
+      if (state === 'connected') {
+        this._startStats();
+      } else if (state === 'failed') {
+        if (this.role === 'sender' && pc.restartIce) {
+          pc.restartIce();
+        }
+      } else if (state === 'disconnected' || state === 'closed') {
+        this._stopStats();
+      }
+    };
+
+    pc.ondatachannel = (evt) => {
+      this._attachDataChannel(evt.channel);
+    };
+
+    pc.ontrack = (evt) => {
+      const stream = evt.streams && evt.streams[0] ? evt.streams[0] : this.remoteStream;
+      if (stream === this.remoteStream && !this.remoteStream.getTrackById(evt.track.id)) {
+        this.remoteStream.addTrack(evt.track);
+      }
+      evt.track.onended = () => {
+        if (stream.getTracks().every((t) => t.readyState === 'ended')) {
+          this.onRemoteStream(null);
+        }
+      };
+      this.onRemoteStream(stream);
+    };
+  }
+
+  async _negotiate() {
+    if (!this.pc || this.makingOffer) return;
+    try {
+      this.makingOffer = true;
+      await this.pc.setLocalDescription();
+      await this.signaling.send('description', {
+        description: this.pc.localDescription,
+      });
+    } catch (err) {
+      console.warn('[WebRTC] negotiation error:', err);
+    } finally {
+      this.makingOffer = false;
+    }
+  }
+
+  _attachDataChannel(dc) {
+    this.dc = dc;
+    dc.onopen = () => {
+      this.onConnectionState('connected');
+    };
+    dc.onclose = () => {
+      if (!this.closed && this.pc?.connectionState !== 'connected') {
+        this.onConnectionState('disconnected');
+      }
+    };
+    dc.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg?.kind === 'bye') {
+          this.onConnectionState('peer-disconnected');
+          if (this.role === 'receiver') {
+            this.resetForNextPeer();
+          }
+          return;
+        }
+        this.onControlMessage(msg);
+      } catch {
+        // ignore malformed control packets
+      }
+    };
+  }
+
+  _startStats() {
+    this._stopStats();
+    this.prevBytes = 0;
+    this.prevStatsTs = 0;
+
+    this.statsTimer = setInterval(async () => {
+      if (!this.pc || this.pc.connectionState !== 'connected') return;
+      try {
+        const report = await this.pc.getStats();
+        let width = 0;
+        let height = 0;
+        let fps = 0;
+        let rttMs = null;
+        let bytes = 0;
+        let ts = 0;
+
+        report.forEach((stat) => {
+          if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
+            width = stat.frameWidth || width;
+            height = stat.frameHeight || height;
+            fps = Math.round(stat.framesPerSecond || fps);
+            bytes = stat.bytesReceived || 0;
+            ts = stat.timestamp || 0;
+          } else if (stat.type === 'outbound-rtp' && stat.kind === 'video') {
+            width = stat.frameWidth || width;
+            height = stat.frameHeight || height;
+            fps = Math.round(stat.framesPerSecond || fps);
+            bytes = stat.bytesSent || 0;
+            ts = stat.timestamp || 0;
+          } else if (stat.type === 'candidate-pair' && stat.state === 'succeeded') {
+            if (typeof stat.currentRoundTripTime === 'number') {
+              rttMs = Math.round(stat.currentRoundTripTime * 1000);
+            }
+          }
+        });
+
+        let kbps = 0;
+        if (bytes > 0 && this.prevStatsTs > 0 && ts > this.prevStatsTs) {
+          const dtSec = (ts - this.prevStatsTs) / 1000;
+          kbps = Math.max(0, Math.round(((bytes - this.prevBytes) * 8) / dtSec / 1000));
+        }
+        if (bytes > 0) {
+          this.prevBytes = bytes;
+          this.prevStatsTs = ts;
+        }
+
+        this.onStats({ width, height, fps, rttMs, kbps });
+      } catch {
+        // ignore transient stats error
+      }
+    }, 2000);
+  }
+
+  _stopStats() {
+    if (this.statsTimer) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+  }
+}
+
+function detectDeviceLabel() {
+  const ua = navigator.userAgent || '';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Android/i.test(ua)) return 'Android Phone';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac';
+  if (/Windows/i.test(ua)) return 'Windows PC';
+  if (/Linux/i.test(ua)) return 'Linux Device';
+  return 'Mobile Device';
+}
