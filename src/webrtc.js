@@ -164,9 +164,14 @@ export class CastPeerSession {
    * Sender: attach a MediaStream (screen mirror, camera, or captured video) to cast.
    * Replaces any previously attached media stream cleanly.
    * @param {MediaStream | null} stream
+   * @param {{ maxBitrate?: number, degradation?: RTCDegradationPreference, contentHint?: string, preferH264?: boolean }} [opts]
    */
-  async setOutboundStream(stream) {
+  async setOutboundStream(stream, opts = {}) {
     if (!this.pc) return;
+
+    const maxBitrate = opts.maxBitrate || 6_000_000;
+    const degradation = opts.degradation || 'balanced';
+    const preferH264 = opts.preferH264 !== false;
 
     // Remove previous senders
     for (const sender of this.activeSenders) {
@@ -182,9 +187,9 @@ export class CastPeerSession {
       // Add all tracks synchronously first so audio + video negotiate together cleanly
       const added = [];
       for (const track of stream.getTracks()) {
-        if (track.kind === 'video' && 'contentHint' in track && !track.contentHint) {
+        if (track.kind === 'video' && 'contentHint' in track) {
           try {
-            track.contentHint = 'motion';
+            track.contentHint = opts.contentHint || track.contentHint || 'motion';
           } catch {
             // ignore
           }
@@ -192,9 +197,14 @@ export class CastPeerSession {
         const sender = this.pc.addTrack(track, stream);
         this.activeSenders.push(sender);
         added.push({ track, sender });
+
+        // Prefer H.264 so phones use their hardware video encoder instead of slow software VP8/VP9.
+        // Must run synchronously before the queued negotiationneeded offer is created.
+        if (track.kind === 'video' && preferH264) {
+          this._preferH264(sender);
+        }
       }
 
-      // Prefer crisp high-motion screen/video bitrate when supported
       for (const { track, sender } of added) {
         if (track.kind === 'video' && sender.getParameters && sender.setParameters) {
           try {
@@ -202,14 +212,34 @@ export class CastPeerSession {
             if (!params.encodings || params.encodings.length === 0) {
               params.encodings = [{}];
             }
-            params.encodings[0].maxBitrate = 8_000_000; // up to 8 Mbps LAN/Wi-Fi
-            params.degradationPreference = 'maintain-resolution';
+            params.encodings[0].maxBitrate = maxBitrate;
+            params.degradationPreference = degradation;
             await sender.setParameters(params);
           } catch {
             // Optional hint; ignore on browsers that disallow setParameters here
           }
         }
       }
+    }
+  }
+
+  _preferH264(sender) {
+    try {
+      const transceiver = this.pc.getTransceivers().find((t) => t.sender === sender);
+      if (!transceiver?.setCodecPreferences || typeof RTCRtpReceiver?.getCapabilities !== 'function') return;
+      const caps = RTCRtpReceiver.getCapabilities('video');
+      if (!caps?.codecs?.length) return;
+      const h264 = caps.codecs.filter((c) => /h264/i.test(c.mimeType));
+      if (h264.length === 0) return;
+      // Constrained-baseline (profile-level-id 42e0xx) has the widest hardware support
+      h264.sort((a, b) => {
+        const score = (c) => (/profile-level-id=42e0/i.test(c.sdpFmtpLine || '') ? 0 : 1);
+        return score(a) - score(b);
+      });
+      const rest = caps.codecs.filter((c) => !/h264/i.test(c.mimeType));
+      transceiver.setCodecPreferences([...h264, ...rest]);
+    } catch {
+      // Codec preference is an optimization only
     }
   }
 

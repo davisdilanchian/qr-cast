@@ -91,7 +91,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
 
         <div class="surface-tip ${supportsScreenShare ? '' : 'hidden'}" id="mirror-surface-banner">
           <strong>Keep mirroring when switching tabs or apps</strong>
-          Choose <b>Entire screen</b> (or a specific browser tab on desktop) in the share prompt. On supported browsers, tap <b>Float Mini Preview (PiP)</b> after starting to help keep Chrome active while multitasking.
+          Choose <b>Entire screen</b> (or a specific browser tab on desktop) in the share prompt. If it stutters, use <b>Smooth</b> quality.
         </div>
 
         <div class="preview-box" id="mirror-preview-box">
@@ -111,6 +111,15 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         </div>
 
         <div class="option-row">
+          <span>Quality</span>
+          <select id="opt-mirror-quality">
+            <option value="smooth">Smooth · 720p 30fps</option>
+            <option value="balanced">Balanced · 1080p 30fps</option>
+            <option value="sharp">Sharp · full res 60fps</option>
+          </select>
+        </div>
+
+        <div class="option-row">
           <span>Include system / tab audio (hi-fi)</span>
           <input type="checkbox" id="opt-mirror-audio" checked />
         </div>
@@ -118,9 +127,6 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         <div class="action-stack">
           <button type="button" class="btn btn-primary btn-lg" id="btn-start-mirror" ${supportsScreenShare ? '' : 'disabled'}>
             Start Screen Mirror
-          </button>
-          <button type="button" class="btn btn-secondary hidden" id="btn-mirror-pip">
-            Float Mini Preview (PiP)
           </button>
           ${
             supportsScreenShare
@@ -306,8 +312,8 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   const elMirrorPlaceholder = root.querySelector('#mirror-placeholder');
   const elMirrorSurfaceBanner = root.querySelector('#mirror-surface-banner');
   const elOptMirrorSurface = root.querySelector('#opt-mirror-surface');
+  const elOptMirrorQuality = root.querySelector('#opt-mirror-quality');
   const elBtnStartMirror = root.querySelector('#btn-start-mirror');
-  const elBtnMirrorPip = root.querySelector('#btn-mirror-pip');
   const elOptMirrorAudio = root.querySelector('#opt-mirror-audio');
 
   const elWatchUrlInput = root.querySelector('#watch-url-input');
@@ -440,7 +446,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     if (!elMirrorSurfaceBanner) return;
     elMirrorSurfaceBanner.className = `surface-tip ${supportsScreenShare ? '' : 'hidden'}`;
     elMirrorSurfaceBanner.innerHTML =
-      '<strong>Keep mirroring when switching tabs or apps</strong>Choose <b>Entire screen</b> (or a specific browser tab on desktop) in the share prompt. On supported browsers, tap <b>Float Mini Preview (PiP)</b> after starting to help keep Chrome active while multitasking.';
+      '<strong>Keep mirroring when switching tabs or apps</strong>Choose <b>Entire screen</b> (or a specific browser tab on desktop) in the share prompt. If it stutters, use <b>Smooth</b> quality.';
   }
 
   async function stopActiveMedia(notifyReceiver = true) {
@@ -450,11 +456,6 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     elWatchRemote?.classList.add('hidden');
     elWatchYtBtns?.classList.add('hidden');
     elWatchStreamBtns?.classList.add('hidden');
-    elBtnMirrorPip?.classList.add('hidden');
-
-    if (document.pictureInPictureElement === elMirrorPreview) {
-      document.exitPictureInPicture?.().catch(() => {});
-    }
 
     if (videoCanvasLoopId) {
       cancelAnimationFrame(videoCanvasLoopId);
@@ -493,6 +494,35 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   }
 
   // ---- Mode 1: Screen Mirror ----
+  const isMobileDevice = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || '');
+  if (elOptMirrorQuality) {
+    elOptMirrorQuality.value = isMobileDevice ? 'smooth' : 'balanced';
+  }
+
+  const MIRROR_PRESETS = {
+    smooth: { longEdge: 1280, fps: 30, maxBitrate: 3_000_000, degradation: 'maintain-framerate', hint: 'motion' },
+    balanced: { longEdge: 1920, fps: 30, maxBitrate: 6_000_000, degradation: 'balanced', hint: 'motion' },
+    sharp: { longEdge: 0, fps: 60, maxBitrate: 10_000_000, degradation: 'maintain-resolution', hint: 'detail' },
+  };
+
+  async function applyMirrorPreset(track, preset) {
+    const s = track.getSettings?.() || {};
+    const constraints = { frameRate: { ideal: preset.fps, max: preset.fps } };
+    if (preset.longEdge && s.width && s.height) {
+      const long = Math.max(s.width, s.height);
+      if (long > preset.longEdge) {
+        const scale = preset.longEdge / long;
+        constraints.width = { max: Math.round(s.width * scale) };
+        constraints.height = { max: Math.round(s.height * scale) };
+      }
+    }
+    try {
+      await track.applyConstraints(constraints);
+    } catch {
+      // Some browsers ignore downscale constraints on display capture; bitrate cap still applies
+    }
+  }
+
   async function startScreenMirror() {
     if (activeCastType === 'mirror') {
       await stopActiveMedia(true);
@@ -508,12 +538,13 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       await stopActiveMedia(false);
       const wantAudio = elOptMirrorAudio.checked;
       const preferredSurface = elOptMirrorSurface?.value === 'browser' ? 'browser' : 'monitor';
+      const preset = MIRROR_PRESETS[elOptMirrorQuality?.value] || MIRROR_PRESETS.smooth;
       let stream;
       try {
         stream = await navigator.mediaDevices.getDisplayMedia({
           video: {
             displaySurface: preferredSurface,
-            frameRate: { ideal: 60, max: 60 },
+            frameRate: { ideal: preset.fps, max: preset.fps },
             cursor: 'always',
           },
           audio: wantAudio
@@ -534,7 +565,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         }
         // Fallback for browsers that reject extended displayMedia options
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 60, max: 60 } },
+          video: { frameRate: { ideal: preset.fps, max: preset.fps } },
           audio: wantAudio,
         });
       }
@@ -545,9 +576,6 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       elMirrorPreview.classList.remove('hidden');
       elMirrorPlaceholder.classList.add('hidden');
       elBtnStartMirror.textContent = 'Stop Mirroring';
-      if (document.pictureInPictureEnabled && elBtnMirrorPip) {
-        elBtnMirrorPip.classList.remove('hidden');
-      }
 
       await startBackgroundKeepAlive('Screen Mirroring');
 
@@ -558,7 +586,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
           if (surface === 'monitor') {
             elMirrorSurfaceBanner.className = 'surface-tip surface-ok';
             elMirrorSurfaceBanner.innerHTML =
-              '<strong>Sharing entire screen</strong>If Chrome pauses when backgrounded on mobile, tap <b>Float Mini Preview (PiP)</b> below before switching apps.';
+              '<strong>Sharing entire screen</strong>Switch to any app — the TV follows your screen. Drop to <b>Smooth</b> quality if it lags.';
           } else if (surface === 'browser') {
             elMirrorSurfaceBanner.className = 'surface-tip surface-ok';
             elMirrorSurfaceBanner.innerHTML =
@@ -582,9 +610,15 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         vTrack.onended = () => {
           stopActiveMedia(true);
         };
+        await applyMirrorPreset(vTrack, preset);
       }
 
-      await peer.setOutboundStream(stream);
+      await peer.setOutboundStream(stream, {
+        maxBitrate: preset.maxBitrate,
+        degradation: preset.degradation,
+        contentHint: preset.hint,
+        preferH264: true,
+      });
       updateStatusUI('connected');
       showToast('Mirroring to display');
     } catch (err) {
@@ -977,18 +1011,6 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   });
 
   elBtnStartMirror.addEventListener('click', startScreenMirror);
-  elBtnMirrorPip?.addEventListener('click', async () => {
-    try {
-      if (document.pictureInPictureElement === elMirrorPreview) {
-        await document.exitPictureInPicture();
-      } else {
-        await elMirrorPreview.requestPictureInPicture();
-        showToast('Mini preview floating — Chrome stays active while multitasking');
-      }
-    } catch {
-      showToast('Picture-in-Picture is not available in this browser');
-    }
-  });
   root.querySelector('#btn-jump-watch')?.addEventListener('click', () => setMode('watch'));
   root.querySelector('#btn-jump-media')?.addEventListener('click', () => setMode('media'));
   root.querySelector('#btn-jump-camera')?.addEventListener('click', () => setMode('camera'));
@@ -1139,10 +1161,16 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   };
   window.addEventListener('pagehide', onUnload);
 
-  // Re-acquire sender Wake Lock when returning to the controller tab while casting
+  // Re-acquire sender Wake Lock when returning to the controller tab while casting.
+  // Pause the on-page mirror preview while hidden so the phone isn't decoding its own capture.
   const onVisibility = () => {
-    if (document.visibilityState === 'visible' && activeCastType === 'mirror') {
-      startBackgroundKeepAlive('Screen Mirroring');
+    if (document.visibilityState === 'visible') {
+      if (activeCastType === 'mirror') {
+        startBackgroundKeepAlive('Screen Mirroring');
+        elMirrorPreview.play().catch(() => {});
+      }
+    } else if (activeCastType === 'mirror') {
+      elMirrorPreview.pause();
     }
   };
   document.addEventListener('visibilitychange', onVisibility);
