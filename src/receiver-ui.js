@@ -37,6 +37,8 @@ export function mountReceiver(root, { showToast }) {
   let boardHistory = [];
   let activeDirectVideo = null;
   let activeHls = null;
+  let activeYouTubeIframe = null;
+  let ytIsPaused = false;
 
   // Incoming chunked photo assembler
   const photoTransfers = new Map();
@@ -269,7 +271,22 @@ export function mountReceiver(root, { showToast }) {
     elHudFit.classList.toggle('active', fitCover);
   }
 
+  function sendYouTubeCommand(func, args = []) {
+    if (!activeYouTubeIframe?.contentWindow) return false;
+    try {
+      activeYouTubeIframe.contentWindow.postMessage(
+        JSON.stringify({ event: 'command', func, args }),
+        'https://www.youtube.com'
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function cleanupDirectMedia() {
+    activeYouTubeIframe = null;
+    ytIsPaused = false;
     if (activeHls) {
       try { activeHls.destroy(); } catch { /* ignore */ }
       activeHls = null;
@@ -289,6 +306,9 @@ export function mountReceiver(root, { showToast }) {
     elRemoteVideo.muted = muted;
     if (activeDirectVideo) {
       activeDirectVideo.muted = muted;
+    }
+    if (activeYouTubeIframe) {
+      sendYouTubeCommand(muted ? 'mute' : 'unMute');
     }
     elHudMute.textContent = muted ? 'Muted' : 'Audio On';
     elHudMute.classList.toggle('active', muted);
@@ -453,8 +473,37 @@ export function mountReceiver(root, { showToast }) {
         if (list) params.set('list', list);
         return {
           type: 'iframe',
+          provider: 'youtube',
           title: 'YouTube',
           src: `https://www.youtube.com/embed/${videoId}?${params.toString()}`,
+          originalUrl: u.toString(),
+          fullBleed: true,
+        };
+      }
+    }
+
+    // Dailymotion
+    if (host === 'dailymotion.com' || host === 'dai.ly') {
+      const m = host === 'dai.ly' ? path.match(/^\/([A-Za-z0-9]+)/) : path.match(/\/video\/([A-Za-z0-9]+)/);
+      if (m) {
+        return {
+          type: 'iframe',
+          title: 'Dailymotion',
+          src: `https://geo.dailymotion.com/player.html?video=${m[1]}`,
+          originalUrl: u.toString(),
+          fullBleed: true,
+        };
+      }
+    }
+
+    // Spotify (tracks, albums, playlists, episodes)
+    if (host === 'open.spotify.com') {
+      const m = path.match(/^\/(track|album|playlist|episode|show)\/([A-Za-z0-9]+)/);
+      if (m) {
+        return {
+          type: 'iframe',
+          title: 'Spotify',
+          src: `https://open.spotify.com/embed/${m[1]}/${m[2]}?utm_source=generator&theme=0`,
           originalUrl: u.toString(),
           fullBleed: true,
         };
@@ -560,7 +609,7 @@ export function mountReceiver(root, { showToast }) {
     });
   }
 
-  function renderLaunchCard(urlStr, title, autoOpenAttempted = false) {
+  function renderUnsupportedEmbedCard(urlStr, title) {
     cleanupDirectMedia();
     elStageCard.innerHTML = '';
 
@@ -573,29 +622,14 @@ export function mountReceiver(root, { showToast }) {
     } catch { /* ignore */ }
 
     card.innerHTML = `
-      <div class="web-launch-badge">Web Cast</div>
-      <h2 class="web-launch-title">Open on This Screen</h2>
+      <div class="web-launch-badge">In-Page Cast</div>
+      <h2 class="web-launch-title">${hostLabel} blocks embedded playback</h2>
       <p class="web-launch-url mono"></p>
       <p class="web-launch-note">
-        ${
-          autoOpenAttempted
-            ? 'Tried opening automatically — if your browser blocked the popup or the site blocks embedding (like Plex, Netflix, or YouTube home), click below to launch it directly.'
-            : 'Sites like Plex, Netflix, and YouTube home block embedded frames for security. Launch directly on this display in one click:'
-        }
+        This website does not allow being embedded inside another web page. To stream it into QR Cast, open it in a browser tab on your laptop/PC and cast it via the <b>Mirror</b> tab, or paste a direct video/HLS (<code>.mp4</code> / <code>.m3u8</code>) stream URL.
       </p>
-      <div class="web-launch-actions">
-        <a class="btn btn-primary btn-lg" target="_blank" rel="noopener" id="launch-newtab">Open in New Tab ↗</a>
-        <button type="button" class="btn btn-secondary btn-lg" id="launch-replace">Open in This Tab</button>
-      </div>
     `;
     card.querySelector('.web-launch-url').textContent = urlStr;
-    const linkEl = card.querySelector('#launch-newtab');
-    linkEl.href = urlStr;
-    linkEl.textContent = `Open ${hostLabel} ↗`;
-
-    card.querySelector('#launch-replace').addEventListener('click', () => {
-      window.location.assign(urlStr);
-    });
 
     elStageCard.appendChild(card);
     switchStageMode('card');
@@ -658,34 +692,14 @@ export function mountReceiver(root, { showToast }) {
       return;
     }
 
-    const mode = payload?.mode || 'embed';
     const urlStr = u.toString();
-
-    if (mode === 'navigate') {
-      showToast(`Opening ${u.hostname} on display…`);
-      window.location.assign(urlStr);
-      return;
-    }
-
-    if (mode === 'newtab') {
-      const opened = window.open(urlStr, '_blank', 'noopener');
-      renderLaunchCard(urlStr, u.hostname, true);
-      if (opened) {
-        showToast(`Opened ${u.hostname} in a new tab`);
-      } else {
-        showToast(`Click "Open ${u.hostname}" on the display (popup blocked)`);
-      }
-      return;
-    }
-
     const target = resolveEmbedTarget(u);
     if (target.type === 'direct-video') {
       renderDirectVideo(target.src, target.isHls);
       return;
     }
     if (target.type === 'launch-card') {
-      const opened = window.open(urlStr, '_blank', 'noopener');
-      renderLaunchCard(urlStr, target.title, Boolean(opened));
+      renderUnsupportedEmbedCard(urlStr, target.title);
       return;
     }
 
@@ -701,18 +715,12 @@ export function mountReceiver(root, { showToast }) {
     iframe.allowFullscreen = true;
     iframe.title = target.title || 'Casted Web Content';
 
-    const fallbackBar = document.createElement('div');
-    fallbackBar.className = 'embed-fallback-bar';
-    const openLink = document.createElement('a');
-    openLink.className = 'hud-btn';
-    openLink.href = target.originalUrl;
-    openLink.target = '_blank';
-    openLink.rel = 'noopener';
-    openLink.textContent = `Open on ${u.hostname.replace(/^www\./, '')} ↗`;
-    fallbackBar.appendChild(openLink);
+    if (target.provider === 'youtube') {
+      activeYouTubeIframe = iframe;
+      ytIsPaused = false;
+    }
 
     container.appendChild(iframe);
-    container.appendChild(fallbackBar);
     elStageCard.appendChild(container);
     switchStageMode('card');
   }
@@ -827,6 +835,25 @@ export function mountReceiver(root, { showToast }) {
           } else {
             activeDirectVideo.pause();
           }
+        } else if (activeYouTubeIframe) {
+          ytIsPaused = !ytIsPaused;
+          sendYouTubeCommand(ytIsPaused ? 'pauseVideo' : 'playVideo');
+        }
+        break;
+      case 'media-play':
+        if (activeDirectVideo) {
+          activeDirectVideo.play().catch(() => {});
+        } else if (activeYouTubeIframe) {
+          ytIsPaused = false;
+          sendYouTubeCommand('playVideo');
+        }
+        break;
+      case 'media-pause':
+        if (activeDirectVideo) {
+          activeDirectVideo.pause();
+        } else if (activeYouTubeIframe) {
+          ytIsPaused = true;
+          sendYouTubeCommand('pauseVideo');
         }
         break;
       case 'media-seek':

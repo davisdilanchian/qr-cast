@@ -43,6 +43,7 @@ export class CastPeerSession {
     this.prevBytes = 0;
     this.prevStatsTs = 0;
     this.helloTimer = null;
+    this.reconnectTimer = null;
     this.closed = false;
   }
 
@@ -308,6 +309,7 @@ export class CastPeerSession {
   close() {
     this.closed = true;
     clearInterval(this.helloTimer);
+    clearTimeout(this.reconnectTimer);
     this._stopStats();
     if (this.dc) {
       try { this.dc.close(); } catch { /* ignore */ }
@@ -343,12 +345,26 @@ export class CastPeerSession {
       const state = pc.connectionState;
       this.onConnectionState(state);
       if (state === 'connected') {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
         this._startStats();
       } else if (state === 'failed') {
+        clearTimeout(this.reconnectTimer);
         if (this.role === 'sender' && pc.restartIce) {
           pc.restartIce();
         }
-      } else if (state === 'disconnected' || state === 'closed') {
+      } else if (state === 'disconnected') {
+        this._stopStats();
+        if (this.role === 'sender' && pc.restartIce && !this.reconnectTimer) {
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            if (!this.closed && this.pc === pc && pc.connectionState === 'disconnected') {
+              try { pc.restartIce(); } catch { /* ignore */ }
+            }
+          }, 2500);
+        }
+      } else if (state === 'closed') {
+        clearTimeout(this.reconnectTimer);
         this._stopStats();
       }
     };
