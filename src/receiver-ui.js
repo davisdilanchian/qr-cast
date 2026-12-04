@@ -233,6 +233,7 @@ export function mountReceiver(root, { showToast }) {
   const elUnmutePrompt = root.querySelector('#btn-unmute-prompt');
 
   const elStageStandby = root.querySelector('#stage-standby');
+  let decodeWatch = { ticks: 0, bytes: 0, decoded: null, fallbackSent: false };
   const elStandbyTitle = root.querySelector('#standby-title');
   const elStandbyDesc = root.querySelector('#standby-desc');
   const elStandbyLink = root.querySelector('#standby-link');
@@ -927,6 +928,7 @@ export function mountReceiver(root, { showToast }) {
     elVerifyCode.textContent = context.verifyCode;
 
     const iceServers = await resolveIceServersAsync(settings);
+    decodeWatch = { ticks: 0, bytes: 0, decoded: null, fallbackSent: false };
     const brokers = settings.customBroker
       ? [settings.customBroker, ...DEFAULT_BROKERS]
       : DEFAULT_BROKERS;
@@ -1014,16 +1016,35 @@ export function mountReceiver(root, { showToast }) {
         setLinkStage('connected', `${label} · ${local}/${remote}`);
       },
       onControlMessage: handleControlMessage,
-      onStats: ({ width, height, fps, rttMs, kbps }) => {
+      onStats: ({ width, height, fps, rttMs, kbps, codec, bytes, framesDecoded }) => {
         if (activeStageMode !== 'video') {
+          decodeWatch.ticks = 0;
           elCastStatsPill.textContent = rttMs != null ? `${rttMs} ms` : '';
           return;
         }
+        // Video bytes arriving but nothing decoded/painted: this browser can't play the codec
+        // (some Chromium builds advertise H.264 but show black). Ask the phone for VP8 once.
+        const rendered = elRemoteVideo.getVideoPlaybackQuality?.().totalVideoFrames ?? null;
+        const bytesGrew = bytes > decodeWatch.bytes;
+        const noDecode = framesDecoded != null && framesDecoded === decodeWatch.decoded;
+        const noPaint = framesDecoded > 0 && rendered === 0 && elRemoteVideo.videoWidth === 0;
+        decodeWatch.ticks = bytesGrew && (noDecode || noPaint) ? decodeWatch.ticks + 1 : 0;
+        decodeWatch.bytes = bytes;
+        decodeWatch.decoded = framesDecoded;
+        if (decodeWatch.ticks === 1 && noPaint) elRemoteVideo.play().catch(() => {});
+        if (decodeWatch.ticks >= 2 && !decodeWatch.fallbackSent && !/vp8/i.test(codec || '')) {
+          decodeWatch.fallbackSent = true;
+          decodeWatch.ticks = 0;
+          peer?.sendControl({ kind: 'codec-fallback' });
+          showToast(`This browser can't show ${codec || 'that'} video — switching to VP8…`);
+        }
         const parts = [];
+        if (codec) parts.push(codec);
         if (width && height) parts.push(`${width}×${height}`);
         if (fps) parts.push(`${fps}fps`);
         if (kbps) parts.push(kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbps` : `${kbps} kbps`);
         if (rttMs != null) parts.push(`${rttMs}ms`);
+        if (framesDecoded != null && !fps) parts.push(`decoded ${framesDecoded}`);
         elCastStatsPill.textContent = parts.join(' · ');
       },
     });

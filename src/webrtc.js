@@ -33,6 +33,8 @@ export class CastPeerSession {
     // Receiver-only: extra ICE servers (e.g. TURN) shared with the phone inside the encrypted 'ready'
     this.shareIceServers = Array.isArray(opts.shareIceServers) ? opts.shareIceServers : [];
     this.linkTimer = null;
+    // Set when the display reports it can't render our video codec; sticks for this session.
+    this.forceVp8 = false;
 
     this.pc = null;
     this.dc = null;
@@ -215,7 +217,9 @@ export class CastPeerSession {
 
         // Prefer H.264 so phones use their hardware video encoder instead of slow software VP8/VP9.
         // Must run synchronously before the queued negotiationneeded offer is created.
-        if (track.kind === 'video' && preferH264) {
+        if (track.kind === 'video' && this.forceVp8) {
+          this._preferVp8(sender);
+        } else if (track.kind === 'video' && preferH264) {
           this._preferH264(sender);
         }
       }
@@ -236,6 +240,34 @@ export class CastPeerSession {
         }
       }
     }
+  }
+
+  /** Put VP8 first and drop H.264 entirely: every Chromium build can decode VP8 in software. */
+  _preferVp8(sender) {
+    try {
+      const transceiver = this.pc.getTransceivers().find((t) => t.sender === sender);
+      if (!transceiver?.setCodecPreferences || typeof RTCRtpReceiver?.getCapabilities !== 'function') return false;
+      const caps = RTCRtpReceiver.getCapabilities('video');
+      if (!caps?.codecs?.length) return false;
+      const vp8 = caps.codecs.filter((c) => /vp8/i.test(c.mimeType));
+      if (vp8.length === 0) return false;
+      const rest = caps.codecs.filter((c) => !/vp8|h264/i.test(c.mimeType));
+      transceiver.setCodecPreferences([...vp8, ...rest]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Sender: the display can't show our video; renegotiate with VP8. */
+  async _fallbackToVp8() {
+    if (this.role !== 'sender' || this.forceVp8 || !this.pc) return;
+    this.forceVp8 = true;
+    let changed = false;
+    for (const sender of this.activeSenders) {
+      if (sender.track?.kind === 'video') changed = this._preferVp8(sender) || changed;
+    }
+    if (changed) await this._negotiate();
   }
 
   _preferH264(sender) {
@@ -516,6 +548,10 @@ export class CastPeerSession {
     dc.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data);
+        if (msg?.kind === 'codec-fallback') {
+          this._fallbackToVp8();
+          return;
+        }
         if (msg?.kind === 'bye') {
           this.onConnectionState('peer-disconnected');
           if (this.role === 'receiver') {
@@ -545,6 +581,9 @@ export class CastPeerSession {
         let rttMs = null;
         let bytes = 0;
         let ts = 0;
+        let codecId = null;
+        let framesDecoded = null;
+        let framesReceived = null;
 
         report.forEach((stat) => {
           if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
@@ -553,12 +592,16 @@ export class CastPeerSession {
             fps = Math.round(stat.framesPerSecond || fps);
             bytes = stat.bytesReceived || 0;
             ts = stat.timestamp || 0;
+            codecId = stat.codecId || codecId;
+            framesDecoded = stat.framesDecoded ?? framesDecoded;
+            framesReceived = stat.framesReceived ?? framesReceived;
           } else if (stat.type === 'outbound-rtp' && stat.kind === 'video') {
             width = stat.frameWidth || width;
             height = stat.frameHeight || height;
             fps = Math.round(stat.framesPerSecond || fps);
             bytes = stat.bytesSent || 0;
             ts = stat.timestamp || 0;
+            codecId = stat.codecId || codecId;
           } else if (stat.type === 'candidate-pair' && stat.state === 'succeeded') {
             if (typeof stat.currentRoundTripTime === 'number') {
               rttMs = Math.round(stat.currentRoundTripTime * 1000);
@@ -576,7 +619,8 @@ export class CastPeerSession {
           this.prevStatsTs = ts;
         }
 
-        this.onStats({ width, height, fps, rttMs, kbps });
+        const codec = codecId ? (report.get(codecId)?.mimeType || '').replace(/^video\//i, '') : '';
+        this.onStats({ width, height, fps, rttMs, kbps, codec, bytes, framesDecoded, framesReceived });
       } catch {
         // ignore transient stats error
       }
