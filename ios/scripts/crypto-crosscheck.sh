@@ -27,7 +27,7 @@ guard PairingStore.secret(fromScanned: "https://x.github.io/qr-cast/#c=$SECRET")
       PairingStore.secret(fromScanned: "https://example.com") == nil else { print("QR parsing failed"); exit(1) }
 FileManager.default.createFile(atPath: "$TMP/env.txt", contents: Data(try! c.seal(["id": "b", "from": "tx", "ts": 2, "type": "hello", "data": [:]]).utf8))
 SW
-swiftc "$ROOT/ios/Shared/SessionCrypto.swift" "$TMP/main.swift" -o "$TMP/xc" 2>/dev/null
+swiftc "$ROOT/ios/Shared/SessionCrypto.swift" "$ROOT/ios/Shared/StreamSettings.swift" "$TMP/main.swift" -o "$TMP/xc" 2>/dev/null
 "$TMP/xc"
 node "$TMP/js.mjs" decrypt "$(cat "$TMP/env.txt")"
 echo "✓ Swift crypto matches web crypto"

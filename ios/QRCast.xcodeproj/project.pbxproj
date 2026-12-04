@@ -9,8 +9,10 @@
 /* Begin PBXBuildFile section */
 		051B709E2808D9F98402EF6B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6DC0CC53BB09EFB8A21B4161 /* Assets.xcassets */; };
 		06736AF4CC4FA0723E505F2E /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 73752CAD1032906C419C38DD /* WebRTC */; };
+		0D69BC01CD25ED96DF244865 /* StreamSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 132A83A5C0BD0F660474A20B /* StreamSettings.swift */; };
 		185FA6565624F12FB03DAC3F /* QRCastApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDCB5E615709C16C9470CF2 /* QRCastApp.swift */; };
 		1FF540ACE6C4317AA2B8B702 /* Signaling.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF24ED8FA628A96FFBFE869 /* Signaling.swift */; };
+		39318C372B9BC6FD9B3806CF /* StreamSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 132A83A5C0BD0F660474A20B /* StreamSettings.swift */; };
 		512561E583FC1DE358AE4A8D /* Signaling.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF24ED8FA628A96FFBFE869 /* Signaling.swift */; };
 		93F5B24DF4E533E16004E223 /* SessionCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E392904C70E009EB8F9C63 /* SessionCrypto.swift */; };
 		964F315965B2A6D2A7AF925E /* QRCastBroadcast.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7514C5BC689AF45975EB7718 /* QRCastBroadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -48,6 +50,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		132A83A5C0BD0F660474A20B /* StreamSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamSettings.swift; sourceTree = "<group>"; };
 		1BF4E10CFA0A292B56382720 /* MQTTClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MQTTClient.swift; sourceTree = "<group>"; };
 		1EC52E65243A33B89F2E2568 /* MirrorPeer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorPeer.swift; sourceTree = "<group>"; };
 		30838F142FD9FBD7E22DEDF9 /* QRCast.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QRCast.entitlements; sourceTree = "<group>"; };
@@ -121,6 +124,7 @@
 				1BF4E10CFA0A292B56382720 /* MQTTClient.swift */,
 				78E392904C70E009EB8F9C63 /* SessionCrypto.swift */,
 				FAF24ED8FA628A96FFBFE869 /* Signaling.swift */,
+				132A83A5C0BD0F660474A20B /* StreamSettings.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -243,6 +247,7 @@
 				F393648BBCDAD1B75B60A20D /* SampleHandler.swift in Sources */,
 				93F5B24DF4E533E16004E223 /* SessionCrypto.swift in Sources */,
 				512561E583FC1DE358AE4A8D /* Signaling.swift in Sources */,
+				0D69BC01CD25ED96DF244865 /* StreamSettings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -255,6 +260,7 @@
 				185FA6565624F12FB03DAC3F /* QRCastApp.swift in Sources */,
 				DBD85FD9D3B9D28E1CF20019 /* SessionCrypto.swift in Sources */,
 				1FF540ACE6C4317AA2B8B702 /* Signaling.swift in Sources */,
+				39318C372B9BC6FD9B3806CF /* StreamSettings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -304,7 +310,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = UV4L4ANNQS;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -389,7 +395,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = UV4L4ANNQS;
 				ENABLE_NS_ASSERTIONS = NO;

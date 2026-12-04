@@ -50,6 +50,6 @@ What it needs:
 ## Status (2026-12-03)
 
 - **#3 done:** iPhone mirror card ("Mirror with the QR Cast app" + AirPlay guide), "keep this page open" note, and a `sender-away` control message that shows "Paused – phone left QR Cast" on the display and clears when the phone returns.
-- **#2 built:** `ios/` holds the native app and its ReplayKit broadcast extension. WebRTC comes from `stasel/WebRTC` 158 (SPM). Video only (no app audio yet), 720p or 1080p at 30 fps, hardware H.264. Signed with the paid team; Release installed on DanPhone.
+- **#2 built:** `ios/` holds the native app and its ReplayKit broadcast extension. WebRTC comes from `stasel/WebRTC` 158 (SPM). Video only (no app audio yet), hardware H.264. Presets (Battery saver, Smooth, Fluid, Sharp, Max) or Custom resolution / frame rate / bitrate / priority, applied live without renegotiation. Live card shows stats and a Stop Mirroring button (Darwin notification to the extension). Signed with the paid team; Release installed on DanPhone.
 - Open questions answered: a Mac with Xcode is available; personal use on DanPhone for now.
 - Not yet verified: a real broadcast from the phone to a display (needs a tap on the system broadcast sheet), memory use under the ~50 MB extension limit, and behavior over cellular / strict NAT (STUN only, no TURN).

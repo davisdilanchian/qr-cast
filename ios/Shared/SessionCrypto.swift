@@ -81,15 +81,27 @@ enum PairingStore {
         set { defaults.set(newValue, forKey: "secret") }
     }
 
-    static var quality: String {
-        get { defaults.string(forKey: "quality") ?? "smooth" }
-        set { defaults.set(newValue, forKey: "quality") }
+    static var settings: StreamSettings {
+        get {
+            defaults.data(forKey: "streamSettings")
+                .flatMap { try? JSONDecoder().decode(StreamSettings.self, from: $0) } ?? .preset(.smooth)
+        }
+        set {
+            defaults.set(try? JSONEncoder().encode(newValue), forKey: "streamSettings")
+            BroadcastSignal.post(.settingsChanged)
+        }
     }
 
-    /// Short status line the extension writes and the app shows.
-    static var broadcastStatus: String? {
-        get { defaults.string(forKey: "status") }
-        set { defaults.set(newValue, forKey: "status") }
+    /// Live broadcast state the extension writes about once a second and the app shows.
+    /// A stale heartbeat means the extension is gone (stopped, or killed by iOS).
+    static var live: LiveStatus? {
+        get {
+            guard let d = defaults.data(forKey: "live"),
+                  let s = try? JSONDecoder().decode(LiveStatus.self, from: d),
+                  Date().timeIntervalSince(s.updated) < 4 else { return nil }
+            return s
+        }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "live") }
     }
 
     /// Accepts the QR link (https://…/#c=SECRET), the app link (qrcast://pair?c=SECRET) or a bare secret.

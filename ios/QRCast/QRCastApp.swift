@@ -17,8 +17,10 @@ struct QRCastApp: App {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var secret: String? = PairingStore.secret
-    @Published var quality: String = PairingStore.quality { didSet { PairingStore.quality = quality } }
-    @Published var status: String?
+    @Published var settings: StreamSettings = PairingStore.settings {
+        didSet { if settings != oldValue { PairingStore.settings = settings } }
+    }
+    @Published var live: LiveStatus?
     @Published var scanError: String?
     private var timer: Timer?
 
@@ -26,9 +28,21 @@ final class AppModel: ObservableObject {
 
     init() {
         // The extension writes its status to the App Group; poll it while the app is open.
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.status = PairingStore.broadcastStatus }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.live = PairingStore.live }
         }
+    }
+
+    func stopMirroring() {
+        BroadcastSignal.post(.stop)
+        live = nil
+    }
+
+    func choose(_ preset: StreamSettings.Preset) {
+        settings = preset == .custom
+            ? StreamSettings(preset: .custom, shortEdge: settings.shortEdge, fps: settings.fps,
+                             maxKbps: settings.maxKbps, priority: settings.priority)
+            : .preset(preset)
     }
 
     @discardableResult

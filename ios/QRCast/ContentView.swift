@@ -62,23 +62,16 @@ struct ContentView: View {
             Text("Check that the display shows the same code.")
                 .font(.footnote).foregroundStyle(.secondary)
 
-            Picker("Quality", selection: $model.quality) {
-                Text("Smooth · 720p").tag("smooth")
-                Text("Sharp · 1080p").tag("balanced")
-            }
-            .pickerStyle(.segmented)
-
-            BroadcastButton()
-                .frame(height: 64)
-
-            if let status = model.status {
-                Label(status, systemImage: status == "Mirroring" ? "dot.radiowaves.left.and.right" : "hourglass")
-                    .font(.callout)
-                    .foregroundStyle(status == "Mirroring" ? .green : .secondary)
+            if let live = model.live {
+                LiveCard(live: live) { model.stopMirroring() }
+            } else {
+                BroadcastButton()
+                    .frame(height: 64)
+                Text("Tap Start Mirroring, then Start Broadcast. Mirroring keeps going when you switch apps.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
 
-            Text("Tap Start Mirroring, then Start Broadcast. Mirroring keeps going when you switch apps. Stop it from the red indicator at the top of the screen.")
-                .font(.footnote).foregroundStyle(.secondary)
+            StreamOptions()
 
             HStack {
                 Button("Scan a different display") { scanning = true }
@@ -96,6 +89,118 @@ struct ContentView: View {
                 .padding(.top, 6)
         }
         .padding(.top, 12)
+    }
+}
+
+struct LiveCard: View {
+    let live: LiveStatus
+    let onStop: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Circle().fill(live.isMirroring ? .red : .orange).frame(width: 10, height: 10)
+                Text(live.isMirroring ? "Live on display" : live.state).font(.headline)
+            }
+            if live.isMirroring {
+                Text(statsLine).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary)
+            }
+            Button(role: .destructive, action: onStop) {
+                Label("Stop Mirroring", systemImage: "stop.fill")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .controlSize(.large)
+            Text("You can also stop from the red indicator at the top of the screen, or with Disconnect on the display.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.red.opacity(0.3)))
+    }
+
+    private var statsLine: String {
+        var parts: [String] = []
+        if live.width > 0 { parts.append("\(live.width)×\(live.height)") }
+        parts.append("\(live.fps) fps")
+        parts.append(StreamSettings.label(kbps: live.kbps))
+        if let rtt = live.rttMs { parts.append("\(rtt) ms") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct StreamOptions: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Streaming").font(.headline)
+            if model.live != nil {
+                Text("Changes apply right away.").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(StreamSettings.Preset.allCases) { preset in
+                Button { model.choose(preset) } label: {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(preset.title).font(.body.weight(.semibold))
+                            Text(preset.detail).font(.caption).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer()
+                        if model.settings.preset == preset {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.blue)
+                        }
+                    }
+                    .padding(12)
+                    .background(model.settings.preset == preset ? Color.blue.opacity(0.12) : Color.white.opacity(0.04),
+                                in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+            if model.settings.preset == .custom {
+                customControls
+            }
+        }
+    }
+
+    private var customControls: some View {
+        VStack(spacing: 12) {
+            row("Resolution") {
+                Picker("Resolution", selection: $model.settings.shortEdge) {
+                    ForEach(StreamSettings.shortEdges, id: \.self) { Text(StreamSettings.label(shortEdge: $0)).tag($0) }
+                }
+            }
+            row("Frame rate") {
+                Picker("Frame rate", selection: $model.settings.fps) {
+                    ForEach(StreamSettings.frameRates, id: \.self) { Text("\($0)").tag($0) }
+                }
+            }
+            row("Max bitrate") {
+                Picker("Max bitrate", selection: $model.settings.maxKbps) {
+                    ForEach(StreamSettings.bitrates, id: \.self) { Text(StreamSettings.label(kbps: $0)).tag($0) }
+                }
+            }
+            row("When the network is slow, keep") {
+                Picker("Priority", selection: $model.settings.priority) {
+                    ForEach(StreamSettings.Priority.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            if model.settings.shortEdge == 0 || (model.settings.shortEdge == 1080 && model.settings.fps == 60) {
+                Text("High settings use more memory. iOS may stop the broadcast if it runs out.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func row<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            content().pickerStyle(.segmented)
+        }
     }
 }
 
