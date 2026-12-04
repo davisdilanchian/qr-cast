@@ -146,6 +146,12 @@ export function mountReceiver(root, { showToast }) {
         <!-- Cast Text / YouTube Card stage -->
         <div class="cast-card-wrap hidden" id="stage-card"></div>
 
+        <!-- Shown when the phone leaves the QR Cast page (iOS suspends the page) -->
+        <div class="sender-away-overlay hidden" id="stage-away" role="status">
+          <h2>Paused – phone left QR Cast</h2>
+          <p>Casting resumes when the phone returns to the QR Cast page.</p>
+        </div>
+
         <!-- Floating auto-hide HUD -->
         <div class="cast-hud" id="cast-hud" role="toolbar" aria-label="Display controls">
           <button type="button" class="hud-btn" id="hud-rotate" title="Rotate 90°">
@@ -241,6 +247,7 @@ export function mountReceiver(root, { showToast }) {
 
   const elHudFit = root.querySelector('#hud-fit');
   const elHudMute = root.querySelector('#hud-mute');
+  const elStageAway = root.querySelector('#stage-away');
   const elModal = root.querySelector('#settings-modal');
   const elOptLock = root.querySelector('#opt-lock-pair');
   const elOptAutoFs = root.querySelector('#opt-auto-fs');
@@ -763,7 +770,11 @@ export function mountReceiver(root, { showToast }) {
       case 'mute-toggle':
         setMuteState(!isMuted);
         break;
+      case 'sender-away':
+        elStageAway.classList.toggle('hidden', !msg.away);
+        break;
       case 'stop-cast':
+        elStageAway.classList.add('hidden');
         elRemoteVideo.srcObject = null;
         switchStageMode('standby');
         elCastStatsPill.textContent = '';
@@ -932,6 +943,7 @@ export function mountReceiver(root, { showToast }) {
       },
       onConnectionState: (state) => {
         if (state === 'peer-disconnected') {
+          elStageAway.classList.add('hidden');
           showToast(`${pairedDeviceName} disconnected`);
           showPairingView();
         } else if (state === 'failed') {

@@ -1186,8 +1186,13 @@ textarea:focus-visible {
 
 .action-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
+}
+
+.action-row > .btn {
+  min-width: 0;
+  white-space: normal;
 }
 
 /* Media Gallery List */
@@ -1491,4 +1496,87 @@ textarea:focus-visible {
     max-width: 94vw;
     overflow-x: auto;
   }
+}
+
+/* iPhone / iPad: browser can't capture the screen, point to the native app and AirPlay */
+.sender-panel.apple-mobile .preview-box,
+.sender-panel.apple-mobile .option-row,
+.sender-panel.apple-mobile #btn-start-mirror,
+.sender-panel.apple-mobile #mirror-surface-banner {
+  display: none;
+}
+
+.ios-mirror-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 14px;
+}
+
+.ios-mirror-card p {
+  margin: 0;
+  font-size: 0.9rem;
+  opacity: 0.85;
+}
+
+.ios-mirror-card .btn {
+  text-align: center;
+  text-decoration: none;
+}
+
+.ios-mirror-hint {
+  font-size: 0.8rem !important;
+  opacity: 0.65 !important;
+}
+
+.airplay-guide summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.airplay-guide ol {
+  margin: 8px 0;
+  padding-left: 20px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.stay-note {
+  margin: 0 16px 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  background: rgba(255, 196, 0, 0.12);
+  border: 1px solid rgba(255, 196, 0, 0.3);
+}
+
+/* Display: shown when the phone leaves the QR Cast page */
+.sender-away-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(6px);
+  z-index: 20;
+  text-align: center;
+  padding: 24px;
+}
+
+.sender-away-overlay h2 {
+  margin: 0;
+  font-size: clamp(1.4rem, 3vw, 2.4rem);
+}
+
+.sender-away-overlay p {
+  margin: 0;
+  opacity: 0.75;
 }
