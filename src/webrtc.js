@@ -29,6 +29,10 @@ export class CastPeerSession {
     this.onRemoteStream = opts.onRemoteStream || (() => {});
     this.onControlMessage = opts.onControlMessage || (() => {});
     this.onStats = opts.onStats || (() => {});
+    this.onLinkInfo = opts.onLinkInfo || (() => {});
+    // Receiver-only: extra ICE servers (e.g. TURN) shared with the phone inside the encrypted 'ready'
+    this.shareIceServers = Array.isArray(opts.shareIceServers) ? opts.shareIceServers : [];
+    this.linkTimer = null;
 
     this.pc = null;
     this.dc = null;
@@ -103,7 +107,8 @@ export class CastPeerSession {
     if (msg.type === 'hello' && this.role === 'receiver') {
       this.remotePeerId = msg.from;
       this.onRemotePeerPaired(msg.from, msg.data?.device || 'Phone');
-      await this.signaling.send('ready', { target: msg.from });
+      this._armLinkTimer();
+      await this.signaling.send('ready', { target: msg.from, iceServers: this.shareIceServers });
       return;
     }
 
@@ -111,7 +116,17 @@ export class CastPeerSession {
       if (!this.remotePeerId) {
         this.remotePeerId = msg.from;
         clearInterval(this.helloTimer);
+        const shared = msg.data?.iceServers;
+        if (Array.isArray(shared) && shared.length > 0 && this.pc?.setConfiguration) {
+          try {
+            const cfg = this.pc.getConfiguration();
+            this.pc.setConfiguration({ ...cfg, iceServers: [...shared, ...(cfg.iceServers || [])] });
+          } catch (err) {
+            console.warn('[WebRTC] could not apply shared ICE servers:', err);
+          }
+        }
         this.onRemotePeerPaired(msg.from, 'Display');
+        this._armLinkTimer();
         await this._negotiate();
       }
       return;
@@ -320,6 +335,7 @@ export class CastPeerSession {
    */
   resetForNextPeer() {
     this._stopStats();
+    this._clearLinkTimer();
     this.remotePeerId = null;
     this.remoteStream = null;
     this.onRemoteStream(null);
@@ -340,6 +356,7 @@ export class CastPeerSession {
     this.closed = true;
     clearInterval(this.helloTimer);
     clearTimeout(this.reconnectTimer);
+    this._clearLinkTimer();
     this._stopStats();
     if (this.dc) {
       try { this.dc.close(); } catch { /* ignore */ }
@@ -377,7 +394,9 @@ export class CastPeerSession {
       if (state === 'connected') {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
+        this._clearLinkTimer();
         this._startStats();
+        this._reportLinkInfo(pc);
       } else if (state === 'failed') {
         clearTimeout(this.reconnectTimer);
         if (this.role === 'sender' && pc.restartIce) {
@@ -441,6 +460,46 @@ export class CastPeerSession {
         this.pendingNegotiation = false;
         this._negotiate();
       }
+    }
+  }
+
+  /** Report a clear failure if the direct P2P link hasn't come up shortly after pairing. */
+  _armLinkTimer(ms = 15000) {
+    this._clearLinkTimer();
+    this.linkTimer = setTimeout(() => {
+      this.linkTimer = null;
+      if (this.closed || !this.pc) return;
+      const st = this.pc.connectionState;
+      if (st !== 'connected') this.onConnectionState('link-timeout');
+    }, ms);
+  }
+
+  _clearLinkTimer() {
+    if (this.linkTimer) {
+      clearTimeout(this.linkTimer);
+      this.linkTimer = null;
+    }
+  }
+
+  /** Find which ICE path won: host (same network), srflx (through NAT), or relay (TURN). */
+  async _reportLinkInfo(pc) {
+    try {
+      const report = await pc.getStats();
+      let pair = null;
+      report.forEach((st) => {
+        if (st.type === 'transport' && st.selectedCandidatePairId) pair = report.get(st.selectedCandidatePairId);
+      });
+      if (!pair) {
+        report.forEach((st) => {
+          if (!pair && st.type === 'candidate-pair' && st.state === 'succeeded' && st.nominated) pair = st;
+        });
+      }
+      if (!pair) return;
+      const local = report.get(pair.localCandidateId)?.candidateType || 'unknown';
+      const remote = report.get(pair.remoteCandidateId)?.candidateType || 'unknown';
+      this.onLinkInfo({ local, remote, relayed: local === 'relay' || remote === 'relay' });
+    } catch {
+      // diagnostics only
     }
   }
 

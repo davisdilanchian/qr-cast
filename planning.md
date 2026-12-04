@@ -46,3 +46,14 @@ What it needs:
 ## Open questions
 - Is a Mac with Xcode available? (This decides whether #2 can happen.)
 - Personal use only, or distribution (TestFlight / App Store)?
+
+## Update: "iPhone connected" but nothing shows (any mode)
+
+**Diagnosis:** the receiver said "connected" as soon as the pairing message arrived through the MQTT relays, before the direct WebRTC link existed. The app had only STUN servers and no TURN relay, so on networks that block peer-to-peer (cellular, guest, office or school Wi-Fi, some routers) the link never formed, and every mode showed nothing while the screen still said "connected".
+
+**Fix (shipped):**
+- The receiver shows the real link stage: *paired → opening link → connected*, plus which path won (same network, through NAT, or via TURN relay).
+- If no route forms within 15 s, it shows "Can't reach iPhone directly" with an **Add a TURN relay** button.
+- Settings → TURN relay accepts a TURN credentials URL (e.g. a free Metered.ca account) or RTCIceServer JSON. The receiver shares it with the phone inside the encrypted pairing message, so nothing needs to be set up on the phone.
+
+**Next step:** create a free TURN account (Metered.ca), paste its credentials URL into the receiver's Settings, and retest on the target machine.

@@ -50,6 +50,32 @@ export function saveSettings(settings) {
   }
 }
 
+/**
+ * Like resolveIceServers, but also accepts an https:// TURN credentials endpoint
+ * (e.g. Metered: https://<app>.metered.live/api/v1/turn/credentials?apiKey=...)
+ * that returns an RTCIceServer[] JSON array.
+ */
+export async function resolveIceServersAsync(settings) {
+  const raw = settings?.customIce?.trim();
+  if (raw && /^https:\/\//i.test(raw)) {
+    try {
+      const res = await fetch(raw, { cache: 'no-store' });
+      const list = await res.json();
+      if (Array.isArray(list) && list.length > 0) return [...list, ...DEFAULT_ICE_SERVERS];
+    } catch (err) {
+      console.warn('[ICE] TURN credentials fetch failed:', err);
+    }
+    return [...DEFAULT_ICE_SERVERS];
+  }
+  return resolveIceServers(settings);
+}
+
+/** The user-configured (non-default) ICE servers, to share with the paired phone. */
+export function customOnly(servers) {
+  const defaults = new Set(DEFAULT_ICE_SERVERS.map((s) => s.urls));
+  return servers.filter((s) => !defaults.has(s.urls));
+}
+
 export function resolveIceServers(settings) {
   const servers = [...DEFAULT_ICE_SERVERS];
   if (settings?.customIce) {

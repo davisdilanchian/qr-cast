@@ -728,6 +728,12 @@ textarea:focus-visible {
   line-height: 1.5;
 }
 
+.cast-standby p.standby-link {
+  font-size: 0.78rem;
+  opacity: 0.7;
+  min-height: 1em;
+}
+
 /* Floating Top Telemetry Badge & Bottom Control HUD */
 .cast-top-badge {
   position: fixed;

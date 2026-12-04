@@ -15,7 +15,8 @@ import {
   DEFAULT_BROKERS,
   loadSettings,
   saveSettings,
-  resolveIceServers,
+  resolveIceServersAsync,
+  customOnly,
 } from './signaling.js';
 import { CastPeerSession } from './webrtc.js';
 
@@ -125,7 +126,9 @@ export function mountReceiver(root, { showToast }) {
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
           </div>
           <h2 id="standby-title">Phone connected</h2>
-          <p>Choose Mirror Screen, Live Camera, Photos/Videos, or Whiteboard on your phone to cast here.</p>
+          <p id="standby-desc">Choose Mirror Screen, Live Camera, Photos/Videos, or Whiteboard on your phone to cast here.</p>
+          <p class="standby-link mono" id="standby-link"></p>
+          <button type="button" class="btn btn-primary hidden" id="btn-standby-turn">Add a TURN relay</button>
         </div>
 
         <!-- Video stream stage -->
@@ -202,9 +205,9 @@ export function mountReceiver(root, { showToast }) {
           </div>
 
           <div class="field-group">
-            <label for="opt-ice">Custom STUN / TURN ICE Servers (optional)</label>
-            <input type="text" class="cast-input" id="opt-ice" placeholder='stun:stun.example.com:3478 or JSON array' />
-            <div class="field-hint">Useful behind strict corporate NAT firewalls. Supports comma-separated URLs or RTCIceServer JSON.</div>
+            <label for="opt-ice">TURN relay (needed when the phone and display can't connect directly)</label>
+            <input type="text" class="cast-input" id="opt-ice" placeholder='https://yourapp.metered.live/api/v1/turn/credentials?apiKey=… or RTCIceServer JSON' />
+            <div class="field-hint">Paste a TURN credentials URL (e.g. a free Metered.ca account) or RTCIceServer JSON with username/credential. It's shared with the paired phone over the encrypted channel. Media stays DTLS-SRTP encrypted end-to-end through the relay.</div>
           </div>
 
           <div class="action-row">
@@ -231,6 +234,31 @@ export function mountReceiver(root, { showToast }) {
 
   const elStageStandby = root.querySelector('#stage-standby');
   const elStandbyTitle = root.querySelector('#standby-title');
+  const elStandbyDesc = root.querySelector('#standby-desc');
+  const elStandbyLink = root.querySelector('#standby-link');
+  const elStandbyTurn = root.querySelector('#btn-standby-turn');
+  const STANDBY_READY_DESC = 'Choose Mirror Screen, Live Camera, Photos/Videos, or Whiteboard on your phone to cast here.';
+
+  function setLinkStage(stage, detail = '') {
+    if (stage === 'linking') {
+      elStandbyTitle.textContent = `${pairedDeviceName} paired`;
+      elStandbyDesc.textContent = 'Opening the direct encrypted link…';
+      elStandbyLink.textContent = '';
+      elStandbyTurn.classList.add('hidden');
+    } else if (stage === 'connected') {
+      elStandbyTitle.textContent = `${pairedDeviceName} connected`;
+      elStandbyDesc.textContent = STANDBY_READY_DESC;
+      elStandbyLink.textContent = detail;
+      elStandbyTurn.classList.add('hidden');
+    } else if (stage === 'failed') {
+      elStandbyTitle.textContent = `Can't reach ${pairedDeviceName} directly`;
+      elStandbyDesc.textContent = settings.customIce
+        ? 'Paired, but the direct link failed even with your TURN relay. Check the TURN URL or credentials in Settings.'
+        : 'Paired, but this network blocks direct device-to-device links (common on cellular, guest, office and school Wi-Fi). Add a TURN relay so the video can route through it.';
+      elStandbyLink.textContent = detail;
+      elStandbyTurn.classList.remove('hidden');
+    }
+  }
   const elStageVideo = root.querySelector('#stage-video');
   const elRemoteVideo = root.querySelector('#remote-video');
   const elStagePhoto = root.querySelector('#stage-photo');
@@ -340,7 +368,7 @@ export function mountReceiver(root, { showToast }) {
     elPairingStage.classList.add('hidden');
     elCastStage.classList.remove('hidden');
     elCastPeerName.textContent = pairedDeviceName;
-    elStandbyTitle.textContent = `${pairedDeviceName} connected`;
+    setLinkStage('linking');
     elCastVerifyPill.textContent = context.verifyCode;
     resetHudTimeout();
   }
@@ -898,6 +926,7 @@ export function mountReceiver(root, { showToast }) {
     elQr.innerHTML = renderQRSvg(pairingUrl, { fg: '#0B0C0E', bg: '#F7F6F2', quietZone: 3 });
     elVerifyCode.textContent = context.verifyCode;
 
+    const iceServers = await resolveIceServersAsync(settings);
     const brokers = settings.customBroker
       ? [settings.customBroker, ...DEFAULT_BROKERS]
       : DEFAULT_BROKERS;
@@ -923,7 +952,8 @@ export function mountReceiver(root, { showToast }) {
     peer = new CastPeerSession({
       role: 'receiver',
       signaling,
-      iceServers: resolveIceServers(settings),
+      iceServers,
+      shareIceServers: customOnly(iceServers),
       lockAfterPair: settings.lockAfterPair,
       onRemotePeerPaired: (_id, device) => {
         pairedDeviceName = device || 'Phone';
@@ -934,8 +964,10 @@ export function mountReceiver(root, { showToast }) {
         if (state === 'peer-disconnected') {
           showToast(`${pairedDeviceName} disconnected`);
           showPairingView();
-        } else if (state === 'failed') {
-          showToast('Connection interrupted — waiting for phone to reconnect');
+        } else if (state === 'connected') {
+          if (elStandbyDesc.textContent !== STANDBY_READY_DESC) setLinkStage('connected', elStandbyLink.textContent);
+        } else if (state === 'failed' || state === 'link-timeout') {
+          setLinkStage('failed', state === 'failed' ? 'ICE: failed' : 'ICE: no route after 15s');
         }
       },
       onRemoteStream: async (stream) => {
@@ -972,6 +1004,14 @@ export function mountReceiver(root, { showToast }) {
         if (!alreadyAttached && settings.autoFullscreen && !document.fullscreenElement) {
           document.documentElement.requestFullscreen?.().catch(() => {});
         }
+      },
+      onLinkInfo: ({ local, remote, relayed }) => {
+        const label = relayed
+          ? 'Link: via TURN relay'
+          : local === 'host' && remote === 'host'
+            ? 'Link: direct (same network)'
+            : 'Link: direct (through NAT)';
+        setLinkStage('connected', `${label} · ${local}/${remote}`);
       },
       onControlMessage: handleControlMessage,
       onStats: ({ width, height, fps, rttMs, kbps }) => {
@@ -1105,6 +1145,10 @@ export function mountReceiver(root, { showToast }) {
   }
 
   root.querySelector('#btn-settings').addEventListener('click', openSettings);
+  elStandbyTurn.addEventListener('click', () => {
+    openSettings();
+    elOptIce.focus();
+  });
   root.querySelector('#btn-close-settings').addEventListener('click', closeSettings);
   elModal.addEventListener('click', (e) => {
     if (e.target === elModal) closeSettings();
