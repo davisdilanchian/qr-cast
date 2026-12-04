@@ -9,6 +9,12 @@
 import { isValidSessionSecret } from './crypto.js';
 import { mountReceiver } from './receiver-ui.js';
 import { mountSender } from './sender-ui.js';
+import { APP_VERSION } from './version.js';
+
+const versionBadge = document.createElement('div');
+versionBadge.className = 'app-version mono';
+versionBadge.textContent = `v${APP_VERSION}`;
+document.body.appendChild(versionBadge);
 
 const root = document.getElementById('app');
 const toastRoot = document.getElementById('toast-container');

@@ -1498,3 +1498,16 @@ textarea:focus-visible {
     overflow-x: auto;
   }
 }
+
+/* Build version badge (bottom-right, every screen) */
+.app-version {
+  position: fixed;
+  right: 10px;
+  bottom: 8px;
+  z-index: 9999;
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.55;
+  pointer-events: none;
+  user-select: none;
+}
