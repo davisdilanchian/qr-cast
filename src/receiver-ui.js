@@ -156,8 +156,8 @@ export function mountReceiver(root, { showToast }) {
 
         <!-- Shown when the phone leaves the QR Cast page (iOS suspends the page) -->
         <div class="sender-away-overlay hidden" id="stage-away" role="status">
-          <h2>Paused – phone left QR Cast</h2>
-          <p>Casting resumes when the phone returns to the QR Cast page.</p>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+          <span class="sr-only">Paused: the phone left QR Cast</span>
         </div>
 
         <!-- Floating auto-hide HUD -->
@@ -288,6 +288,7 @@ export function mountReceiver(root, { showToast }) {
     avRx = new AvReceiver({
       canvas: elRemoteCanvas,
       requestKey: () => peer?.sendControl({ kind: 'av-key' }),
+      requestResend: (seqs) => peer?.sendControl({ kind: 'av-nack', seqs }),
       onFirstFrame: () => {
         elRemoteVideo.classList.add('hidden');
         elRemoteCanvas.classList.remove('hidden');
@@ -301,8 +302,10 @@ export function mountReceiver(root, { showToast }) {
         if (st.width) parts.push(`${st.width}×${st.height}`);
         parts.push(`${st.fps}fps`);
         parts.push(st.kbps >= 1000 ? `${(st.kbps / 1000).toFixed(1)} Mbps` : `${st.kbps} kbps`);
-        parts.push(`buffer ${st.buffer}ms`);
-        if (avViaRelay) parts.push('via relay');
+        parts.push(`buffer ${(st.buffer / 1000).toFixed(1)}s`);
+        parts.push(avViaRelay ? 'via relay' : 'direct');
+        // Diagnostics: frames lost on the way / sent again in time / skipped to the next keyframe
+        if (st.gaps) parts.push(`lost ${st.gaps} · fixed ${st.recovered} · skips ${st.skipped}`);
         elCastStatsPill.textContent = parts.join(' · ');
       },
     });

@@ -51,7 +51,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   }
 
   /** Send media to the display: WebCodecs packets when it supports them, else a WebRTC track. */
-  async function castOut(stream, { videoEl = null, audioEl = null, ...rtcOpts } = {}) {
+  async function castOut(stream, { videoEl = null, audioEl = null, mode = 'live', ...rtcOpts } = {}) {
     if (useCodecPath()) {
       wantBitrate = rtcOpts.maxBitrate || 2_500_000;
       await peer.setOutboundStream(null);
@@ -71,6 +71,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         video: videoEl || stream,
         audio: audioEl || (stream?.getAudioTracks().length ? stream : null),
         caps: rxCaps,
+        mode,
         maxBitrate: codecMaxBitrate(),
       });
       return 'codec';
@@ -926,7 +927,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       if (useCodecPath()) {
         activeStream = null;
         activeCastType = 'video-file';
-        await castOut(null, { videoEl: elLocalVideo, audioEl: elLocalVideo });
+        await castOut(null, { videoEl: elLocalVideo, audioEl: elLocalVideo, mode: 'media' });
         updateStatusUI('connected');
         showToast(`Casting video: ${item.name}`);
         return;
@@ -1242,6 +1243,8 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     onControlMessage: (msg) => {
       if (msg.kind === 'av-caps') {
         rxCaps = msg.caps && typeof msg.caps === 'object' ? msg.caps : null;
+      } else if (msg.kind === 'av-nack') {
+        avTx?.resend(msg.seqs);
       } else if (msg.kind === 'av-key') {
         avTx?.requestKey();
       } else if (msg.kind === 'av-link') {

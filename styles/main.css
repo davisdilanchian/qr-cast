@@ -1576,26 +1576,17 @@ textarea:focus-visible {
 
 /* Display: shown when the phone leaves the QR Cast page */
 .sender-away-overlay {
+  /* Small pause badge in the corner; the last frame stays visible. */
   position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(6px);
+  top: 18px;
+  right: 18px;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
   z-index: 20;
-  text-align: center;
-  padding: 24px;
-}
-
-.sender-away-overlay h2 {
-  margin: 0;
-  font-size: clamp(1.4rem, 3vw, 2.4rem);
-}
-
-.sender-away-overlay p {
-  margin: 0;
-  opacity: 0.75;
+  pointer-events: none;
 }

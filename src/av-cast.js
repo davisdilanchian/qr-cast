@@ -56,7 +56,7 @@ export class Reassembler {
     const id = `${kind}:${seq}`;
     let p = this.pending.get(id);
     if (!p) {
-      p = { parts: new Array(count), got: 0, born: performance.now() };
+      p = { parts: new Array(count), got: 0, born: performance.now(), kind, key, seq };
       this.pending.set(id, p);
     }
     if (!p.parts[idx]) {
@@ -73,6 +73,15 @@ export class Reassembler {
     let o = 0;
     for (const x of p.parts) { data.set(x, o); o += x.byteLength; }
     return { kind, key, seq, ts, data };
+  }
+
+  /** Latest keyframe of this kind that is still missing pieces, before the given sequence. */
+  partialKey(kind, before) {
+    let best = null;
+    for (const p of this.pending.values()) {
+      if (p.kind === kind && p.key && p.seq < before && (best === null || p.seq > best)) best = p.seq;
+    }
+    return best;
   }
 
   _prune() {
@@ -153,11 +162,13 @@ export class AvSender {
     this.running = false;
     this.seq = { [KIND_VIDEO]: 0, [KIND_AUDIO]: 0 };
     this.t0 = performance.now();
+    this.history = new Map(); // recent video frames by seq, so the display can ask for lost ones again
   }
 
   /**
    * @param {{ video?: HTMLVideoElement | MediaStream | null, audio?: HTMLMediaElement | MediaStream | null,
-   *   caps: { video: string[], audio: string[] }, maxBitrate?: number, maxHeight?: number, fps?: number }} o
+   *   caps: { video: string[], audio: string[] }, maxBitrate?: number, maxHeight?: number, fps?: number,
+   *   mode?: 'live' | 'media' }} o  media: buffer more and favor picture quality over latency
    */
   async start(o) {
     this.stop();
@@ -167,7 +178,8 @@ export class AvSender {
     this.bitrate = Math.min(this.maxBitrate, 1_500_000);
     this.maxHeight = o.maxHeight || 720;
     this.fps = o.fps || 30;
-    this.config = { video: null, audio: null };
+    this.mode = o.mode === 'media' ? 'media' : 'live';
+    this.config = { video: null, audio: null, buffer: this.mode === 'media' ? 1500 : 600 };
     this.stat = { frames: 0, bytes: 0, skipped: 0, since: performance.now() };
     if (o.video) await this._startVideo(o.video);
     if (o.audio) await this._startAudio(o.audio).catch((e) => console.warn('[av] audio capture failed', e));
@@ -177,6 +189,17 @@ export class AvSender {
 
   requestKey() {
     this.forceKey = true;
+  }
+
+  /** Send lost video frames again (the display noticed gaps in the sequence). */
+  resend(seqs) {
+    if (!Array.isArray(seqs)) return;
+    for (const seq of seqs.slice(0, 60)) {
+      const packets = this.history.get(seq);
+      if (!packets) continue;
+      for (const p of packets) this.t.send(p);
+      this.stat.resent = (this.stat.resent || 0) + 1;
+    }
   }
 
   setMaxBitrate(b) {
@@ -215,7 +238,7 @@ export class AvSender {
   }
 
   _announce() {
-    this.t.sendControl({ kind: 'av-config', video: this.config.video, audio: this.config.audio });
+    this.t.sendControl({ kind: 'av-config', video: this.config.video, audio: this.config.audio, buffer: this.config.buffer });
   }
 
   // ---- video
@@ -256,7 +279,8 @@ export class AvSender {
     this.configuring = true;
     try {
       for (const name of this.codecOrder) {
-        const cfg = { codec: VIDEO_CODECS[name], width: w, height: h, bitrate: this.bitrate, framerate: this.fps, latencyMode: 'realtime' };
+        const cfg = { codec: VIDEO_CODECS[name], width: w, height: h, bitrate: this.bitrate, framerate: this.fps,
+          latencyMode: this.mode === 'media' ? 'quality' : 'realtime' };
         if (name === 'h264') cfg.avc = { format: 'annexb' };
         const ok = await VideoEncoder.isConfigSupported(cfg).catch(() => null);
         if (!ok?.supported) continue;
@@ -336,7 +360,12 @@ export class AvSender {
 
   _sendFrame(kind, key, ts, data) {
     const seq = this.seq[kind]++ >>> 0;
-    for (const p of packFrames(kind, key, seq, ts, data)) {
+    const packets = packFrames(kind, key, seq, ts, data);
+    if (kind === KIND_VIDEO) {
+      this.history.set(seq, packets);
+      this.history.delete(seq - 300);
+    }
+    for (const p of packets) {
       this.t.send(p);
       this.stat.bytes += p.byteLength;
     }
@@ -464,8 +493,8 @@ export class AvSender {
       this.calm = 0;
     }
     this.congested = 0;
-    this.onStats({ codec: this.encCodec, audio: this.config.audio?.codec, width: this.encW, height: this.encH, fps, kbps, target: this.bitrate, skipped: this.stat.skipped });
-    this.stat = { frames: 0, bytes: 0, skipped: 0, since: now };
+    this.onStats({ codec: this.encCodec, audio: this.config.audio?.codec, width: this.encW, height: this.encH, fps, kbps, target: this.bitrate, skipped: this.stat.skipped, resent: this.stat.resent || 0 });
+    this.stat = { frames: 0, bytes: 0, skipped: 0, resent: 0, since: now };
   }
 }
 
@@ -487,7 +516,7 @@ function resample(src, from, to) {
 
 export class AvReceiver {
   /**
-   * @param {{ canvas: HTMLCanvasElement, requestKey: () => void, onFirstFrame?: () => void,
+   * @param {{ canvas: HTMLCanvasElement, requestKey: () => void, requestResend: (seqs: number[]) => void, onFirstFrame?: () => void,
    *   onStats?: (s: object) => void, onAudioBlocked?: () => void }} o
    */
   constructor(o) {
@@ -495,18 +524,31 @@ export class AvReceiver {
     this.g = this.canvas.getContext('2d', { alpha: false });
     this.re = new Reassembler();
     this.queue = []; // decoded VideoFrames waiting for their play time
-    this.delay = 150; // ms of buffering on top of the first packet's arrival
+    this.baseDelay = 600; // ms of buffering; the phone sets it (more for video files)
+    this.delay = this.baseDelay;
     this.offset = null; // local ms = ts/1000 + offset
+    // Video frames must be decoded in order with none missing, or the picture smears until the
+    // next keyframe. Frames wait here (encoded) until their turn; gaps are requested again.
+    this.vNext = null; // next sequence number to decode (null: wait for a keyframe)
+    this.vHold = new Map();
+    this.missing = new Map(); // seq -> { since, tries }
+    this.totals = { gaps: 0, recovered: 0, skipped: 0 };
     this.muted = false;
     this.waitKey = true;
     this.stat = { drawn: 0, bytes: 0, late: 0, since: performance.now() };
     this.shown = false;
     this.closed = false;
     this.raf = requestAnimationFrame(() => this._render());
+    this.gapTimer = setInterval(() => this._checkGaps(), 100);
     this.statsTimer = setInterval(() => this._tickStats(), 1000);
   }
 
   configure(cfg) {
+    if (Number.isFinite(cfg?.buffer) && cfg.buffer !== this.baseDelay) {
+      this.baseDelay = Math.max(100, Math.min(3000, cfg.buffer));
+      if (this.offset !== null) this.offset += this.baseDelay - this.delay;
+      this.delay = this.baseDelay;
+    }
     const v = cfg?.video;
     if (v && (!this.vcfg || v.codec !== this.vcfg.codec || v.width !== this.vcfg.width || v.height !== this.vcfg.height)) {
       this.vcfg = v;
@@ -588,14 +630,86 @@ export class AvReceiver {
     const late = now - (f.ts / 1000 + this.offset);
     if (late > 0) {
       this.stat.late++;
-      const add = Math.min(late + 30, 400 - this.delay);
+      const add = Math.min(late + 30, this.baseDelay + 1500 - this.delay);
       if (add > 0) {
         this.offset += add;
         this.delay += add;
       }
     }
-    if (f.kind === KIND_VIDEO) this._decodeVideo(f);
+    if (f.kind === KIND_VIDEO) this._onVideo(f);
     else if (f.kind === KIND_AUDIO) this._decodeAudio(f);
+  }
+
+  _onVideo(f) {
+    const now = performance.now();
+    if (this.vNext === null) {
+      if (!f.key) {
+        // Start from a keyframe that only partly arrived: hold this frame and ask for the rest.
+        const k = this.re.partialKey(KIND_VIDEO, f.seq);
+        if (k === null) return;
+        this.vNext = k;
+      } else {
+        this.vNext = f.seq;
+      }
+    }
+    if (f.seq < this.vNext || this.vHold.has(f.seq)) return; // duplicate or too late
+    this.vHold.set(f.seq, f);
+    if (this.missing.delete(f.seq)) this.totals.recovered++;
+    const fresh = [];
+    for (let s = this.vNext; s < f.seq && fresh.length < 60; s++) {
+      if (!this.vHold.has(s) && !this.missing.has(s)) {
+        this.missing.set(s, { since: now, tries: 1 });
+        fresh.push(s);
+      }
+    }
+    if (fresh.length) {
+      this.totals.gaps += fresh.length;
+      this.requestResend(fresh);
+    }
+    this._drainVideo();
+  }
+
+  /** Decode in order, but only shortly before each frame is due (keeps few decoded frames in memory). */
+  _drainVideo() {
+    if (this.vNext === null || this.offset === null) return;
+    const horizon = performance.now() + 200;
+    while (this.vHold.has(this.vNext)) {
+      const f = this.vHold.get(this.vNext);
+      if (f.ts / 1000 + this.offset > horizon) break;
+      this.vHold.delete(this.vNext);
+      this.vNext++;
+      this._decodeVideo(f);
+    }
+  }
+
+  _checkGaps() {
+    if (this.closed || this.vNext === null || !this.missing.size) return;
+    const now = performance.now();
+    const again = [];
+    let giveUp = false;
+    for (const [seq, m] of this.missing) {
+      if (seq < this.vNext) { this.missing.delete(seq); continue; }
+      const age = now - m.since;
+      if (seq === this.vNext && age > Math.max(250, Math.min(this.delay * 0.7, 2000))) giveUp = true;
+      else if (age > 350 * m.tries && m.tries < 4) { m.tries++; again.push(seq); }
+    }
+    if (again.length) this.requestResend(again);
+    if (!giveUp) return;
+    // A frame never came back in time: jump to the next keyframe we hold, or ask for one.
+    const keys = [...this.vHold.values()].filter((f) => f.key && f.seq > this.vNext).map((f) => f.seq);
+    this.totals.skipped++;
+    if (keys.length) {
+      const k = Math.min(...keys);
+      for (const s of [...this.vHold.keys()]) if (s < k) this.vHold.delete(s);
+      for (const s of [...this.missing.keys()]) if (s < k) this.missing.delete(s);
+      this.vNext = k;
+      this._drainVideo();
+    } else {
+      this.vHold.clear();
+      this.missing.clear();
+      this.vNext = null;
+      this.requestKey();
+    }
   }
 
   _decodeVideo(f) {
@@ -647,11 +761,12 @@ export class AvReceiver {
   _onVideoFrame(frame) {
     if (this.closed) { frame.close(); return; }
     this.queue.push(frame);
-    if (this.queue.length > 30) this.queue.shift().close();
+    if (this.queue.length > 20) this.queue.shift().close();
   }
 
   _render() {
     if (this.closed) return;
+    this._drainVideo();
     const now = performance.now();
     let pick = null;
     while (this.queue.length && this.queue[0].timestamp / 1000 + this.offset <= now) {
@@ -678,7 +793,7 @@ export class AvReceiver {
     const now = performance.now();
     const secs = (now - this.stat.since) / 1000;
     // Ease the buffer back down when nothing has been late for a while.
-    if (this.stat.late === 0 && this.delay > 120 && this.offset !== null) {
+    if (this.stat.late === 0 && this.delay > this.baseDelay && this.offset !== null) {
       this.offset -= 10;
       this.delay -= 10;
     }
@@ -690,6 +805,9 @@ export class AvReceiver {
       fps: Math.round(this.stat.drawn / secs),
       kbps: Math.round((this.stat.bytes * 8) / secs / 1000),
       buffer: Math.round(this.delay),
+      gaps: this.totals.gaps,
+      recovered: this.totals.recovered,
+      skipped: this.totals.skipped,
       audioBlocked: this.ac?.state === 'suspended',
     });
     this.stat = { drawn: 0, bytes: 0, late: 0, since: now };
@@ -700,7 +818,10 @@ export class AvReceiver {
     this.queue.forEach((f) => f.close());
     this.queue = [];
     this.offset = null;
-    this.delay = 150;
+    this.delay = this.baseDelay;
+    this.vNext = null;
+    this.vHold.clear();
+    this.missing.clear();
     this.waitKey = true;
     this.shown = false;
     this.nextPlay = 0;
@@ -710,6 +831,7 @@ export class AvReceiver {
     this.closed = true;
     cancelAnimationFrame(this.raf);
     clearInterval(this.statsTimer);
+    clearInterval(this.gapTimer);
     this.queue.forEach((f) => f.close());
     this.queue = [];
     try { this.vdec?.close(); } catch { /* closed */ }
