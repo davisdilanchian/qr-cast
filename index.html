@@ -22,7 +22,7 @@
     // Read the version uncached, then map every module (and the stylesheet) to ?v=<version>.
     // Keep MODULES in step with src/ (tests/verify.mjs checks this).
     (function () {
-      var MODULES = ['app', 'av-cast', 'crypto', 'mqtt-ws', 'qr', 'receiver-ui', 'sender-ui', 'signaling', 'version', 'webrtc'];
+      var MODULES = ['app', 'av-cast', 'crypto', 'mqtt-ws', 'qr', 'receiver-ui', 'sender-ui', 'signaling', 'transcode', 'version', 'webrtc'];
       function boot(v) {
         var base = new URL('./src/', location.href).href;
         var imports = {};

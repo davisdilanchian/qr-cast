@@ -17,6 +17,7 @@ import {
 } from './signaling.js';
 import { CastPeerSession } from './webrtc.js';
 import { AvSender, senderCanEncode, primeSenderAudio } from './av-cast.js';
+import { blobSource, urlSource, openMedia, canTranscode, FileCaster } from './transcode.js';
 
 export async function mountSender(root, { secret, showToast, onExitToReceiver }) {
   const settings = loadSettings();
@@ -78,6 +79,74 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     }
     await peer.setOutboundStream(stream, rtcOpts);
     return 'webrtc';
+  }
+
+  // Video files and direct links: converted to VP8 + Opus on the phone and sent ahead of playback
+  let fileTx = null;
+  let fileCasting = false;
+  const fmtTime = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+  /** Opens a file/URL for conversion; null if this phone or file can't take the conversion path. */
+  async function openForCast(source) {
+    if (!useCodecPath()) return null;
+    try {
+      const media = await openMedia(await source());
+      return (await canTranscode(media)) ? media : null;
+    } catch (err) {
+      console.warn('[cast] conversion unavailable', err);
+      if (String(err?.message || err).includes('Failed to fetch') || err?.name === 'TypeError') throw new Error('unreadable');
+      return null;
+    }
+  }
+
+  async function startFileCast(media, label) {
+    await peer.setOutboundStream(null);
+    avTx?.stop();
+    if (!fileTx) {
+      fileTx = new FileCaster({
+        send: (u8) => peer.sendAv(u8),
+        backlog: () => peer.avBacklog(),
+        sendControl: (o) => peer.sendControl(o),
+        onStats: (st) => {
+          if (!fileCasting) return;
+          const k = Math.round(st.target / 1000);
+          const kbps = k >= 1000 ? `${(k / 1000).toFixed(1)} Mbps` : `${k} kbps`;
+          elStatusTitle.textContent = `Casting · ${st.codec.toUpperCase()}${st.audio ? ` + ${st.audio === 'opus' ? 'Opus' : st.audio}` : ''} · ${st.height}p · ${kbps}${peer.avDirect ? '' : ' · via relay'}`;
+          const line = `${fmtTime(st.position)} / ${fmtTime(st.duration)} · ${st.lead.toFixed(0)}s buffered on the display`;
+          if (elVideoCastStatus) elVideoCastStatus.textContent = line;
+          if (elWatchNowPlaying && activeCastType === 'watch') elWatchNowPlaying.textContent = `${fileLabel} · ${line}`;
+        },
+        onEnded: () => {
+          if (elVideoCastStatus) elVideoCastStatus.textContent = 'Finished · tap play to watch again';
+          peer?.sendControl({ kind: 'sender-away', away: true });
+        },
+      });
+    }
+    fileLabel = label;
+    await fileTx.open({ media, caps: rxCaps, maxBitrate: codecMaxBitrate(), maxHeight: peer.avDirect ? 720 : 540 });
+    fileCasting = true;
+    await fileTx.play(0);
+  }
+  let fileLabel = '';
+
+  /** Pause/resume (the display keeps the last picture and shows a pause icon). */
+  async function toggleFilePlay(play = !fileTx?.playing) {
+    if (!fileCasting || !fileTx) return;
+    if (play) {
+      if (fileTx.position >= fileTx.duration - 0.5) fileTx.pos = 0;
+      peer?.sendControl({ kind: 'sender-away', away: false });
+      await fileTx.play().catch((e) => showToast(e.message));
+    } else {
+      fileTx.pause();
+      peer?.sendControl({ kind: 'sender-away', away: true });
+    }
+  }
+
+  function seekFile(sec) {
+    if (!fileCasting || !fileTx) return;
+    const t = Math.max(0, Math.min(fileTx.duration - 1, sec));
+    if (fileTx.playing) fileTx.seek(t)?.catch?.((e) => showToast(e.message));
+    else fileTx.pos = t;
   }
   let facingMode = 'environment';
   let cameraQuality = '1080';
@@ -213,13 +282,14 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       <!-- MODE 2: Watch (Chromecast / AirPlay-style In-Page Casting & Queue) -->
       <section class="sender-panel hidden" id="panel-watch">
         <h1 class="panel-heading">Cast Video &amp; Links</h1>
-        <p class="panel-desc">Play YouTube, Vimeo, Twitch, Dailymotion, Spotify, Google Drive, or direct video/HLS streams right inside the QR Cast display.</p>
+        <p class="panel-desc">Paste a link to a video file (.mp4 or .mov). Your phone converts it to VP8 + Opus and streams it to the display with sound. For YouTube, Twitch, Plex and other apps, use <b>Mirror</b> in the QR Cast app.</p>
 
         <div class="field-group">
           <label for="watch-url-input">Paste a Video, Playlist, or Stream Link</label>
-          <input type="url" class="cast-input" id="watch-url-input" placeholder="https://youtu.be/... or https://vimeo.com/... or .m3u8 / .mp4" value="${savedCustomUrl.replace(/"/g, '&quot;')}" />
+          <input type="url" class="cast-input" id="watch-url-input" placeholder="https://example.com/video.mp4" value="${savedCustomUrl.replace(/"/g, '&quot;')}" />
           <div class="field-hint">The big screen stays inside QR Cast — paste another link or tap Next anytime.</div>
         </div>
+        <div class="surface-tip hidden" id="watch-notice" role="status"></div>
 
         <div class="action-row">
           <button type="button" class="btn btn-primary btn-lg" id="btn-watch-embed">
@@ -293,7 +363,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       <!-- MODE 3: Cast Photos & Videos -->
       <section class="sender-panel hidden" id="panel-media">
         <h1 class="panel-heading">Cast Photos &amp; Videos</h1>
-        <p class="panel-desc">Pick photos or videos from your phone to cast directly to the big screen over your encrypted link.</p>
+        <p class="panel-desc">Pick photos or videos from your phone. Videos are converted to VP8 + Opus on your phone and streamed with sound over your encrypted link.</p>
 
         <label class="file-drop" id="media-drop">
           <input type="file" id="media-file-input" accept="image/*,video/*" multiple />
@@ -388,6 +458,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   const elOptMirrorAudio = root.querySelector('#opt-mirror-audio');
 
   const elWatchUrlInput = root.querySelector('#watch-url-input');
+  const elWatchNotice = root.querySelector('#watch-notice');
   const elWatchRemote = root.querySelector('#watch-remote-controls');
   const elWatchNowPlaying = root.querySelector('#watch-now-playing');
   const elWatchYtBtns = root.querySelector('#watch-yt-btns');
@@ -407,6 +478,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   const elPhotoNavRow = root.querySelector('#photo-nav-row');
   const elVideoControls = root.querySelector('#video-cast-controls');
   const elLocalVideo = root.querySelector('#local-cast-video');
+  const elVideoCastStatus = root.querySelector('#video-cast-status');
 
   const elBoardWrap = root.querySelector('#board-pad-wrap');
   const elSenderBoard = root.querySelector('#sender-board');
@@ -528,6 +600,10 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
 
   async function stopActiveMedia(notifyReceiver = true) {
     stopBackgroundKeepAlive();
+    if (fileCasting) {
+      fileCasting = false;
+      fileTx?.stop();
+    }
     nowPlayingUrl = null;
     nowPlayingKind = null;
     elWatchRemote?.classList.add('hidden');
@@ -775,7 +851,14 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     launchWatchUrl(next.url);
   }
 
+  function showWatchNotice(html) {
+    if (!elWatchNotice) return;
+    elWatchNotice.innerHTML = html;
+    elWatchNotice.classList.remove('hidden');
+  }
+
   async function launchWatchUrl(rawUrl) {
+    primeSenderAudio();
     const parsed = parseValidWatchUrl(rawUrl);
     if (!parsed) {
       showToast('Paste a valid YouTube, Vimeo, Twitch, or video URL');
@@ -801,6 +884,45 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       host === 'music.youtube.com' ||
       host === 'youtube-nocookie.com';
     const isDirectStream = /\.(m3u8|mp4|webm|mov|m4v|ogg|ogv)(\?|#|$)/i.test(parsed.pathname + parsed.search);
+
+    elWatchNotice?.classList.add('hidden');
+    if (useCodecPath()) {
+      // The display only shows what the phone converts to VP8 + Opus: no embedded players.
+      const isFile = /\.(mp4|mov|m4v)(\?|#|$)/i.test(parsed.pathname + parsed.search);
+      if (!isFile) {
+        activeCastType = null;
+        showWatchNotice(isYouTube || /twitch\.tv|plex\.(tv|direct)|vimeo\.com|netflix|hulu|disneyplus|max\.com|primevideo/i.test(host)
+          ? `<strong>${isYouTube ? 'YouTube' : parsed.hostname.replace(/^www\./, '')} can't be converted from a web page</strong>These sites don't let other pages read their video. Play it on your phone and use <b>Mirror</b> in the QR Cast app: it streams your screen with its sound as VP8 + Opus.`
+          : '<strong>This link isn\'t a video file</strong>Paste a direct link to an .mp4 or .mov file, or play it on your phone and use <b>Mirror</b> in the QR Cast app.');
+        return;
+      }
+      showToast('Opening video…');
+      let media = null;
+      try {
+        media = await openForCast(() => urlSource(urlStr));
+      } catch {
+        showWatchNotice('<strong>That server doesn\'t let this page read the file</strong>Download the video to your phone and cast it from <b>Media</b>.');
+        activeCastType = null;
+        return;
+      }
+      if (!media) {
+        showWatchNotice('<strong>This video format can\'t be converted here</strong>MP4 or MOV with H.264 or HEVC video works best.');
+        activeCastType = null;
+        return;
+      }
+      nowPlayingKind = 'file';
+      elWatchRemote?.classList.remove('hidden');
+      elWatchYtBtns?.classList.add('hidden');
+      elWatchStreamBtns?.classList.remove('hidden');
+      try {
+        await startFileCast(media, formatQueueLabel(parsed));
+        updateStatusUI('connected');
+        showToast('Casting as VP8 + Opus');
+      } catch (err) {
+        showToast(err.message || 'Could not start the video');
+      }
+      return;
+    }
 
     nowPlayingKind = isYouTube ? 'youtube' : isDirectStream ? 'stream' : 'embed';
     if (elWatchNowPlaying) elWatchNowPlaying.textContent = formatQueueLabel(parsed);
@@ -913,6 +1035,35 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       await stopActiveMedia(false);
       elPhotoNavRow.classList.add('hidden');
       elVideoControls.classList.remove('hidden');
+
+      // Preferred: convert the file itself to VP8 + Opus and send it ahead (smooth, with sound)
+      let media = null;
+      if (useCodecPath()) {
+        if (elVideoCastStatus) elVideoCastStatus.textContent = 'Preparing video…';
+        media = await openForCast(async () => blobSource(item.file)).catch(() => null);
+      }
+      if (media) {
+        elLocalVideo.src = item.url;
+        elLocalVideo.muted = true; // the sound plays on the display
+        activeStream = null;
+        activeCastType = 'video-file';
+        try {
+          await startFileCast(media, item.name);
+          // the phone's preview follows about as far behind as the display's buffer
+          setTimeout(() => {
+            if (fileCasting && activeCastType === 'video-file') elLocalVideo.play().catch(() => {});
+          }, 2000);
+          updateStatusUI('connected');
+          showToast(`Casting ${item.name}`);
+          return;
+        } catch (err) {
+          console.warn('[cast] file conversion failed, playing in real time instead', err);
+          fileCasting = false;
+          fileTx?.stop();
+        }
+      }
+      if (elVideoCastStatus) elVideoCastStatus.textContent = 'Streaming video to paired display…';
+
       elLocalVideo.src = item.url;
       elLocalVideo.muted = false;
 
@@ -1087,6 +1238,13 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       showToast('Enter a YouTube link or message first');
       return;
     }
+    if (useCodecPath() && /^https?:\/\/\S+$/i.test(text)) {
+      // Links go through the converter (or get explained) on the Watch tab, never an embedded player
+      setMode('watch');
+      if (elWatchUrlInput) elWatchUrlInput.value = text;
+      launchWatchUrl(text);
+      return;
+    }
     await stopActiveMedia(false);
     activeCastType = 'card';
     peer?.sendControl({ kind: 'card-show', text });
@@ -1140,13 +1298,31 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   root.querySelector('#btn-watch-next')?.addEventListener('click', playNextInQueue);
 
   root.querySelector('#btn-stream-rew')?.addEventListener('click', () => {
-    peer?.sendControl({ kind: 'media-seek', delta: -15 });
+    if (fileCasting) seekFile(fileTx.position - 15);
+    else peer?.sendControl({ kind: 'media-seek', delta: -15 });
   });
   root.querySelector('#btn-stream-toggle')?.addEventListener('click', () => {
-    peer?.sendControl({ kind: 'media-play-toggle' });
+    primeSenderAudio();
+    if (fileCasting) toggleFilePlay();
+    else peer?.sendControl({ kind: 'media-play-toggle' });
   });
   root.querySelector('#btn-stream-fwd')?.addEventListener('click', () => {
-    peer?.sendControl({ kind: 'media-seek', delta: 15 });
+    if (fileCasting) seekFile(fileTx.position + 15);
+    else peer?.sendControl({ kind: 'media-seek', delta: 15 });
+  });
+
+  // The phone's preview player drives the display while a file is being converted
+  elLocalVideo.addEventListener('pause', () => {
+    if (fileCasting && activeCastType === 'video-file' && !elLocalVideo.ended && fileTx?.playing) toggleFilePlay(false);
+  });
+  elLocalVideo.addEventListener('play', () => {
+    if (fileCasting && activeCastType === 'video-file' && !fileTx?.playing) {
+      fileTx.pos = elLocalVideo.currentTime;
+      toggleFilePlay(true);
+    }
+  });
+  elLocalVideo.addEventListener('seeked', () => {
+    if (fileCasting && activeCastType === 'video-file' && Math.abs(elLocalVideo.currentTime - fileTx.position) > 1.5) seekFile(elLocalVideo.currentTime);
   });
 
   elBtnStartCamera.addEventListener('click', startCameraCast);
@@ -1243,13 +1419,14 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       if (msg.kind === 'av-caps') {
         rxCaps = msg.caps && typeof msg.caps === 'object' ? msg.caps : null;
       } else if (msg.kind === 'av-nack') {
-        avTx?.resend(msg.seqs);
+        (fileCasting ? fileTx : avTx)?.resend(msg.seqs);
       } else if (msg.kind === 'av-key') {
-        avTx?.requestKey();
+        (fileCasting ? fileTx : avTx)?.requestKey();
       } else if (msg.kind === 'av-link') {
         // Direct link just opened: move media off the relay and restate the stream
-        avTx?.setMaxBitrate(codecMaxBitrate());
-        avTx?.reannounce();
+        const tx = fileCasting ? fileTx : avTx;
+        tx?.setMaxBitrate(codecMaxBitrate());
+        tx?.reannounce();
       }
     },
   });
@@ -1268,7 +1445,13 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   // Re-acquire sender Wake Lock when returning to the controller tab while casting.
   // Pause the on-page mirror preview while hidden so the phone isn't decoding its own capture.
   // Tell the display when this page is hidden: iOS suspends it, so the display would otherwise show a frozen frame.
+  let hiddenAt = 0;
   const onVisibility = () => {
+    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+    else if (fileCasting && fileTx?.playing && Date.now() - hiddenAt > 4000) {
+      // iOS froze this page; the display ran out of buffer. Start again from where it is.
+      fileTx.play(fileTx.position).catch(() => {});
+    }
     if (activeCastType) {
       peer?.sendControl({ kind: 'sender-away', away: document.visibilityState !== 'visible' });
     }

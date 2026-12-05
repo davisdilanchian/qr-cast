@@ -8,7 +8,7 @@
  * <canvas> and plays audio through Web Audio on a shared clock.
  *
  * Packet: 18-byte header + payload fragment.
- *   0 kind (1 video, 2 audio) · 1 flags (bit0 keyframe) · 2-3 fragment index · 4-5 fragment count
+ *   0 kind (1 video, 2 audio, 3 new epoch) · 1 flags (bit0 keyframe) · 2-3 fragment index · 4-5 fragment count
  *   6-9 frame sequence · 10-17 timestamp (µs, float64)
  */
 
@@ -16,6 +16,7 @@ export const AV_HEADER = 18;
 const FRAG = 15000; // stays under every browser's DataChannel message limit with the header
 const KIND_VIDEO = 1;
 const KIND_AUDIO = 2;
+const KIND_EPOCH = 3; // in-band "start fresh" marker (pause/seek of a video file); body: av-config JSON
 
 export function packFrames(kind, key, seq, ts, data) {
   const count = Math.max(1, Math.ceil(data.byteLength / FRAG));
@@ -34,6 +35,16 @@ export function packFrames(kind, key, seq, ts, data) {
     out.push(buf);
   }
   return out;
+}
+
+/** Frame numbers and epochs shared by every sender on this page, so switching sources stays in order. */
+export const SEQ = { [KIND_VIDEO]: 0, [KIND_AUDIO]: 0 };
+let epochCounter = (Math.random() * 1e6) | 0;
+
+/** Packets that tell the display to drop what it holds and start fresh (optionally with a new av-config). */
+export function epochPackets(config = {}) {
+  epochCounter = (epochCounter + 1) >>> 0;
+  return packFrames(KIND_EPOCH, true, epochCounter, 0, new TextEncoder().encode(JSON.stringify(config)));
 }
 
 /** Joins fragments back into whole frames; forgets frames that never completed. */
@@ -160,7 +171,7 @@ export class AvSender {
     this.t = transport;
     this.onStats = transport.onStats || (() => {});
     this.running = false;
-    this.seq = { [KIND_VIDEO]: 0, [KIND_AUDIO]: 0 };
+    this.seq = SEQ;
     this.t0 = performance.now();
     this.history = new Map(); // recent video frames by seq, so the display can ask for lost ones again
   }
@@ -181,6 +192,9 @@ export class AvSender {
     this.mode = o.mode === 'media' ? 'media' : 'live';
     this.config = { video: null, audio: null, buffer: this.mode === 'media' ? 1500 : 600 };
     this.stat = { frames: 0, bytes: 0, skipped: 0, since: performance.now() };
+    this.history.clear();
+    for (const p of epochPackets()) this.t.send(p); // the display forgets the previous source
+    this.encCodec = null; // announce the encoder again once it's configured
     if (o.video) await this._startVideo(o.video);
     if (o.audio) await this._startAudio(o.audio).catch((e) => console.warn('[av] audio capture failed', e));
     this._announce();
@@ -553,6 +567,8 @@ export class AvReceiver {
     if (v && (!this.vcfg || v.codec !== this.vcfg.codec || v.width !== this.vcfg.width || v.height !== this.vcfg.height)) {
       this.vcfg = v;
       this._makeVideoDecoder();
+    } else if (v) {
+      this.vcfg = v; // e.g. a new rotation: the decoder carries on
     }
     const a = cfg?.audio;
     if (a && (!this.acfg || a.codec !== this.acfg.codec || a.sampleRate !== this.acfg.sampleRate)) {
@@ -595,10 +611,13 @@ export class AvReceiver {
       this.adec = new AudioDecoder({
         output: (ad) => {
           const n = ad.numberOfFrames;
-          const buf = this.ac.createBuffer(1, n, ad.sampleRate);
-          const tmp = new Float32Array(n);
-          ad.copyTo(tmp, { planeIndex: 0, format: 'f32-planar' });
-          buf.copyToChannel(tmp, 0);
+          const chs = Math.min(2, ad.numberOfChannels);
+          const buf = this.ac.createBuffer(chs, n, ad.sampleRate);
+          for (let c = 0; c < chs; c++) {
+            const tmp = new Float32Array(n);
+            ad.copyTo(tmp, { planeIndex: c, format: 'f32-planar' });
+            buf.copyToChannel(tmp, c);
+          }
           this._playAudio(buf, ad.timestamp);
           ad.close();
         },
@@ -624,6 +643,17 @@ export class AvReceiver {
     this.stat.bytes += u8.byteLength;
     const f = this.re.push(u8);
     if (!f) return;
+    if (f.kind === KIND_EPOCH) {
+      if (f.seq !== this.epoch) {
+        this.epoch = f.seq;
+        this.reset(true);
+        try {
+          const cfg = JSON.parse(new TextDecoder().decode(f.data));
+          if (cfg && (cfg.video || cfg.audio)) this.configure(cfg);
+        } catch { /* no description */ }
+      }
+      return;
+    }
     const now = performance.now();
     if (this.offset === null) this.offset = now - f.ts / 1000 + this.delay;
     // Arrived after its play time: grow the buffer so playback stops stuttering.
@@ -690,8 +720,8 @@ export class AvReceiver {
     for (const [seq, m] of this.missing) {
       if (seq < this.vNext) { this.missing.delete(seq); continue; }
       const age = now - m.since;
-      if (seq === this.vNext && age > Math.max(250, Math.min(this.delay * 0.7, 2000))) giveUp = true;
-      else if (age > 350 * m.tries && m.tries < 4) { m.tries++; again.push(seq); }
+      if (seq === this.vNext && age > Math.max(250, Math.min(this.delay * 0.7, 2000)) && this._dueIn() < 150) giveUp = true;
+      else if (age > 350 * m.tries && m.tries < 12) { m.tries++; again.push(seq); }
     }
     if (again.length) this.requestResend(again);
     if (!giveUp) return;
@@ -710,6 +740,13 @@ export class AvReceiver {
       this.vNext = null;
       this.requestKey();
     }
+  }
+
+  /** ms until the next held frame is due (frames sent well ahead leave time to resend a lost one). */
+  _dueIn() {
+    let ts = Infinity;
+    for (const f of this.vHold.values()) if (f.ts < ts) ts = f.ts;
+    return ts === Infinity || this.offset === null ? 0 : ts / 1000 + this.offset - performance.now();
   }
 
   _decodeVideo(f) {
@@ -774,11 +811,21 @@ export class AvReceiver {
       pick = this.queue.shift();
     }
     if (pick) {
-      if (this.canvas.width !== pick.displayWidth || this.canvas.height !== pick.displayHeight) {
-        this.canvas.width = pick.displayWidth;
-        this.canvas.height = pick.displayHeight;
+      // rotation: degrees clockwise to turn the picture upright (phone screens sent sideways)
+      const rot = this.vcfg?.rotation || 0;
+      const dw = pick.displayWidth;
+      const dh = pick.displayHeight;
+      const cw = rot % 180 ? dh : dw;
+      const ch = rot % 180 ? dw : dh;
+      if (this.canvas.width !== cw || this.canvas.height !== ch) {
+        this.canvas.width = cw;
+        this.canvas.height = ch;
       }
-      this.g.drawImage(pick, 0, 0);
+      if (rot === 90) this.g.setTransform(0, 1, -1, 0, cw, 0);
+      else if (rot === 180) this.g.setTransform(-1, 0, 0, -1, cw, ch);
+      else if (rot === 270) this.g.setTransform(0, -1, 1, 0, 0, ch);
+      this.g.drawImage(pick, 0, 0, dw, dh);
+      if (rot) this.g.setTransform(1, 0, 0, 1, 0, 0);
       pick.close();
       this.stat.drawn++;
       if (!this.shown) {
@@ -813,8 +860,21 @@ export class AvReceiver {
     this.stat = { drawn: 0, bytes: 0, late: 0, since: now };
   }
 
-  /** Forget timing and pictures (new stream); decoders stay configured. */
-  reset() {
+  /**
+   * Forget timing and pictures (new stream); decoders stay configured. With `hard`, also drop
+   * frames still inside the decoders and audio already scheduled (pause/seek); the last picture stays.
+   */
+  reset(hard = false) {
+    if (hard) {
+      if (this.vcfg) this._makeVideoDecoder();
+      if (this.acfg && this.ac) {
+        try { this.gain.disconnect(); } catch { /* gone */ }
+        this.gain = this.ac.createGain();
+        this.gain.gain.value = this.muted ? 0 : 1;
+        this.gain.connect(this.ac.destination);
+        this._makeAudio();
+      }
+    }
     this.queue.forEach((f) => f.close());
     this.queue = [];
     this.offset = null;

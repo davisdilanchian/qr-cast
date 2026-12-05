@@ -29,7 +29,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with type: RPSampleBufferType) {
-        if type == .video { peer?.push(sampleBuffer) }
+        switch type {
+        case .video: peer?.push(sampleBuffer)
+        case .audioApp: peer?.pushAudio(sampleBuffer)
+        default: break
+        }
     }
 
     private func tearDown() {
