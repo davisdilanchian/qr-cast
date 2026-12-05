@@ -16,6 +16,7 @@ import {
   resolveIceServers,
 } from './signaling.js';
 import { CastPeerSession } from './webrtc.js';
+import { AvSender, senderCanEncode, primeSenderAudio } from './av-cast.js';
 
 export async function mountSender(root, { secret, showToast, onExitToReceiver }) {
   const settings = loadSettings();
@@ -36,6 +37,47 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   let activeMode = supportsScreenShare || isAppleMobile ? 'mirror' : 'watch';
   let activeStream = null;
   let activeCastType = null; // 'mirror' | 'camera' | 'video-file' | 'photo' | 'board' | 'card' | 'watch' | null
+  // Codec path: displays that can't play <video> (car browsers) get WebCodecs packets instead
+  let rxCaps = null; // what the display can decode, sent by it after pairing
+  let avTx = null;
+  let relayOnly = false; // direct link failed; media goes through the encrypted relay
+
+  let wantBitrate = 2_500_000;
+  // The relay is shared and slower, so cap the stream lower while using it.
+  const codecMaxBitrate = () => Math.min(wantBitrate, peer?.avDirect ? 4_000_000 : 1_200_000);
+
+  function useCodecPath() {
+    return Boolean(rxCaps?.video?.length) && senderCanEncode();
+  }
+
+  /** Send media to the display: WebCodecs packets when it supports them, else a WebRTC track. */
+  async function castOut(stream, { videoEl = null, audioEl = null, ...rtcOpts } = {}) {
+    if (useCodecPath()) {
+      wantBitrate = rtcOpts.maxBitrate || 2_500_000;
+      await peer.setOutboundStream(null);
+      if (!avTx) {
+        avTx = new AvSender({
+          send: (u8) => peer.sendAv(u8),
+          backlog: () => peer.avBacklog(),
+          sendControl: (o) => peer.sendControl(o),
+          onStats: (st) => {
+            if (!activeCastType || !st.codec) return;
+            const kbps = st.kbps >= 1000 ? `${(st.kbps / 1000).toFixed(1)} Mbps` : `${st.kbps} kbps`;
+            elStatusTitle.textContent = `Casting · ${st.codec.toUpperCase()}${st.audio ? ` + ${st.audio}` : ''} · ${st.height}p ${st.fps} fps · ${kbps}${peer.avDirect ? '' : ' · via relay'}`;
+          },
+        });
+      }
+      await avTx.start({
+        video: videoEl || stream,
+        audio: audioEl || (stream?.getAudioTracks().length ? stream : null),
+        caps: rxCaps,
+        maxBitrate: codecMaxBitrate(),
+      });
+      return 'codec';
+    }
+    await peer.setOutboundStream(stream, rtcOpts);
+    return 'webrtc';
+  }
   let facingMode = 'environment';
   let cameraQuality = '1080';
   let includeAudio = true;
@@ -401,6 +443,12 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     } else if (state === 'connecting' || state === 'new') {
       elStatusDot.className = 'status-dot pending';
       elStatusTitle.textContent = 'Connecting encrypted link…';
+    } else if (state === 'link-timeout' || (relayOnly && (state === 'failed' || state === 'disconnected'))) {
+      relayOnly = true;
+      elStatusDot.className = `status-dot ${activeCastType ? 'live' : 'ready'}`;
+      elStatusTitle.textContent = useCodecPath()
+        ? 'Connected through the internet relay (direct link blocked) · video at lower quality'
+        : 'Direct link blocked · this display needs a TURN relay for video';
     } else if (state === 'failed' || state === 'disconnected') {
       elStatusDot.className = 'status-dot pending';
       elStatusTitle.textContent = 'Reconnecting…';
@@ -512,6 +560,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     elVideoControls.classList.add('hidden');
 
     activeCastType = null;
+    avTx?.stop();
     await peer?.setOutboundStream(null);
     if (notifyReceiver) {
       peer?.sendControl({ kind: 'stop-cast' });
@@ -552,6 +601,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   }
 
   async function startScreenMirror() {
+    primeSenderAudio();
     if (activeCastType === 'mirror') {
       await stopActiveMedia(true);
       showToast('Screen mirroring stopped');
@@ -641,7 +691,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         await applyMirrorPreset(vTrack, preset);
       }
 
-      await peer.setOutboundStream(stream, {
+      await castOut(stream, {
         maxBitrate: preset.maxBitrate,
         degradation: preset.degradation,
         contentHint: preset.hint,
@@ -765,6 +815,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
 
   // ---- Mode 2: Live Camera ----
   async function startCameraCast() {
+    primeSenderAudio();
     if (activeCastType === 'camera') {
       await stopActiveMedia(true);
       showToast('Camera cast stopped');
@@ -790,7 +841,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       elCameraPlaceholder.classList.add('hidden');
       elBtnStartCamera.textContent = 'Stop Camera';
 
-      await peer.setOutboundStream(stream);
+      await castOut(stream);
       updateStatusUI('connected');
       showToast('Casting live camera');
     } catch (err) {
@@ -833,6 +884,7 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   async function castMediaItem(index) {
     const item = mediaItems[index];
     if (!item) return;
+    if (item.kind === 'video') primeSenderAudio();
     activeMediaIndex = index;
     renderMediaThumbs();
 
@@ -869,6 +921,15 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       } catch {
         elLocalVideo.muted = true;
         await elLocalVideo.play().catch(() => {});
+      }
+
+      if (useCodecPath()) {
+        activeStream = null;
+        activeCastType = 'video-file';
+        await castOut(null, { videoEl: elLocalVideo, audioEl: elLocalVideo });
+        updateStatusUI('connected');
+        showToast(`Casting video: ${item.name}`);
+        return;
       }
 
       // Prefer native captureStream(); fall back to canvas captureStream for iOS Safari
@@ -1172,9 +1233,22 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
     iceServers: resolveIceServers(settings),
     onRemotePeerPaired: () => {
       updateStatusUI('connecting');
+      peer?.sendControl({ kind: 'av-want-caps' });
     },
     onConnectionState: (state) => {
+      if (state === 'connected') relayOnly = false;
       updateStatusUI(state);
+    },
+    onControlMessage: (msg) => {
+      if (msg.kind === 'av-caps') {
+        rxCaps = msg.caps && typeof msg.caps === 'object' ? msg.caps : null;
+      } else if (msg.kind === 'av-key') {
+        avTx?.requestKey();
+      } else if (msg.kind === 'av-link') {
+        // Direct link just opened: move media off the relay and restate the stream
+        avTx?.setMaxBitrate(codecMaxBitrate());
+        avTx?.reannounce();
+      }
     },
   });
 

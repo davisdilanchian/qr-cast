@@ -11,7 +11,7 @@
  */
 
 import { MqttWsClient } from './mqtt-ws.js';
-import { encryptEnvelope, decryptEnvelope } from './crypto.js';
+import { encryptEnvelope, decryptEnvelope, toBase64Url, fromBase64Url } from './crypto.js';
 
 export const DEFAULT_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
@@ -129,6 +129,13 @@ export class EncryptedSignaling {
     this.seenIds = new Set();
     this.pendingQueue = [];
     this.closed = false;
+    // Media fallback through the relay (when the direct WebRTC link can't be made)
+    this.avTopic = `${context.roomTopic}/av`;
+    this.avAad = new TextEncoder().encode(this.avTopic);
+    this.onAvPacket = null;
+    this.avSendChain = Promise.resolve();
+    this.avRecvChain = Promise.resolve();
+    this.avPending = 0;
   }
 
   start() {
@@ -141,6 +148,8 @@ export class EncryptedSignaling {
         this.bc.onmessage = (evt) => {
           if (typeof evt.data === 'string') {
             this._handleRaw(evt.data);
+          } else if (typeof evt.data?.av === 'string') {
+            this._handleAv(evt.data.av);
           }
         };
       } catch {
@@ -157,11 +166,13 @@ export class EncryptedSignaling {
         },
         onClose: () => this._emitStatus(),
         onError: () => this._emitStatus(),
-        onMessage: (_topic, payload) => {
-          this._handleRaw(payload);
+        onMessage: (topic, payload) => {
+          if (topic === this.avTopic) this._handleAv(payload);
+          else this._handleRaw(payload);
         },
       });
       client.subscribe(this.context.roomTopic);
+      if (this.onAvPacket) client.subscribe(this.avTopic);
       client.connect();
       this.clients.push(client);
     }
@@ -213,6 +224,64 @@ export class EncryptedSignaling {
         this.pendingQueue.shift();
       }
     }
+  }
+
+  /** Display: also receive media packets that come through the relay. */
+  listenForAv(onPacket) {
+    this.onAvPacket = onPacket;
+    for (const c of this.clients) c.subscribe(this.avTopic);
+  }
+
+  /**
+   * Phone: send one binary media packet through the relay, encrypted (AES-GCM, bound to the room).
+   * Uses a single relay so the stream isn't sent twice; packets stay in order.
+   */
+  sendAv(u8) {
+    if (this.closed) return false;
+    const client = this.clients.find((c) => c.connected);
+    if (!client && !this.bc) return false;
+    this.avPending += u8.byteLength;
+    this.avSendChain = this.avSendChain.then(async () => {
+      try {
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: this.avAad }, this.context.aesKey, u8));
+        const out = new Uint8Array(12 + ct.byteLength);
+        out.set(iv);
+        out.set(ct, 12);
+        const text = toBase64Url(out);
+        const live = this.clients.find((c) => c.connected) || client;
+        if (live) live.publish(this.avTopic, text);
+        else this.bc?.postMessage({ av: text }); // same-device tabs (local testing)
+      } catch {
+        // dropped packet; the receiver recovers at the next keyframe
+      } finally {
+        this.avPending -= u8.byteLength;
+      }
+    });
+    return true;
+  }
+
+  /** Bytes waiting to go out through the relay (for congestion control). */
+  avBacklog() {
+    const ws = this.clients.find((c) => c.connected)?.ws;
+    return this.avPending + (ws?.bufferedAmount || 0);
+  }
+
+  _handleAv(payload) {
+    if (!this.onAvPacket || this.closed) return;
+    this.avRecvChain = this.avRecvChain.then(async () => {
+      try {
+        const buf = fromBase64Url(payload);
+        const pt = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: buf.subarray(0, 12), additionalData: this.avAad },
+          this.context.aesKey,
+          buf.subarray(12)
+        );
+        this.onAvPacket(new Uint8Array(pt));
+      } catch {
+        // not ours or corrupted
+      }
+    });
   }
 
   close() {

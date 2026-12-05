@@ -19,6 +19,7 @@ import {
   customOnly,
 } from './signaling.js';
 import { CastPeerSession } from './webrtc.js';
+import { AvReceiver, receiverCaps } from './av-cast.js';
 
 export function mountReceiver(root, { showToast }) {
   let settings = loadSettings();
@@ -137,6 +138,7 @@ export function mountReceiver(root, { showToast }) {
         <!-- Video stream stage -->
         <div class="cast-video-wrap hidden" id="stage-video">
           <video class="cast-video" id="remote-video" autoplay playsinline></video>
+          <canvas class="cast-video hidden" id="remote-canvas" aria-label="Phone video"></canvas>
         </div>
 
         <!-- High-res Photo stage -->
@@ -271,6 +273,50 @@ export function mountReceiver(root, { showToast }) {
   }
   const elStageVideo = root.querySelector('#stage-video');
   const elRemoteVideo = root.querySelector('#remote-video');
+  const elRemoteCanvas = root.querySelector('#remote-canvas');
+  // Codec path: the phone sends VP8/H.264 + Opus packets, decoded here onto a canvas (no <video>)
+  let avRx = null;
+  let avViaRelay = false;
+  const capsPromise = receiverCaps().catch(() => ({ video: [], audio: [] }));
+
+  async function sendCaps() {
+    peer?.sendControl({ kind: 'av-caps', caps: await capsPromise });
+  }
+
+  function startAvReceiver() {
+    if (avRx) return avRx;
+    avRx = new AvReceiver({
+      canvas: elRemoteCanvas,
+      requestKey: () => peer?.sendControl({ kind: 'av-key' }),
+      onFirstFrame: () => {
+        elRemoteVideo.classList.add('hidden');
+        elRemoteCanvas.classList.remove('hidden');
+        switchStageMode('video');
+        resetHudTimeout();
+      },
+      onAudioBlocked: () => elUnmutePrompt.classList.remove('hidden'),
+      onStats: (st) => {
+        if (activeStageMode !== 'video') return;
+        const parts = [`${(st.codec || '').toUpperCase()}${st.audio ? ` + ${st.audio}` : ''}`];
+        if (st.width) parts.push(`${st.width}×${st.height}`);
+        parts.push(`${st.fps}fps`);
+        parts.push(st.kbps >= 1000 ? `${(st.kbps / 1000).toFixed(1)} Mbps` : `${st.kbps} kbps`);
+        parts.push(`buffer ${st.buffer}ms`);
+        if (avViaRelay) parts.push('via relay');
+        elCastStatsPill.textContent = parts.join(' · ');
+      },
+    });
+    avRx.setMuted(isMuted);
+    return avRx;
+  }
+
+  function stopAvReceiver() {
+    avRx?.close();
+    avRx = null;
+    avViaRelay = false;
+    elRemoteCanvas.classList.add('hidden');
+    elRemoteVideo.classList.remove('hidden');
+  }
   const elStagePhoto = root.querySelector('#stage-photo');
   const elRemotePhoto = root.querySelector('#remote-photo');
   const elStageBoard = root.querySelector('#stage-board');
@@ -304,8 +350,10 @@ export function mountReceiver(root, { showToast }) {
     }
     const transform = scale !== 1 ? `${rot} scale(${scale.toFixed(3)})` : rot;
     elRemoteVideo.style.transform = transform;
+    elRemoteCanvas.style.transform = transform;
     elRemotePhoto.style.transform = transform;
     elRemoteVideo.classList.toggle('fit-cover', fitCover);
+    elRemoteCanvas.classList.toggle('fit-cover', fitCover);
     elHudFit.textContent = fitCover ? 'Fill' : 'Fit';
     elHudFit.classList.toggle('active', fitCover);
   }
@@ -343,6 +391,7 @@ export function mountReceiver(root, { showToast }) {
   function setMuteState(muted) {
     isMuted = muted;
     elRemoteVideo.muted = muted;
+    avRx?.setMuted(muted);
     if (activeDirectVideo) {
       activeDirectVideo.muted = muted;
     }
@@ -387,6 +436,7 @@ export function mountReceiver(root, { showToast }) {
   function showPairingView() {
     elCastStage.classList.add('hidden');
     elPairingStage.classList.remove('hidden');
+    stopAvReceiver();
     elRemoteVideo.srcObject = null;
     elRemotePhoto.removeAttribute('src');
     elStageCard.innerHTML = '';
@@ -805,7 +855,16 @@ export function mountReceiver(root, { showToast }) {
       case 'sender-away':
         elStageAway.classList.toggle('hidden', !msg.away);
         break;
+      case 'av-config':
+        startAvReceiver().configure(msg);
+        break;
+      case 'av-want-caps':
+      case 'av-link':
+        // Our direct media channel opened (local event): tell the phone what we can decode
+        sendCaps();
+        break;
       case 'stop-cast':
+        stopAvReceiver();
         elStageAway.classList.add('hidden');
         elRemoteVideo.srcObject = null;
         switchStageMode('standby');
@@ -965,14 +1024,28 @@ export function mountReceiver(root, { showToast }) {
       },
     });
 
+    signaling.listenForAv((u8) => {
+      if (!avRx) return;
+      if (!avViaRelay && !peer?.avDirect) {
+        avViaRelay = true;
+        setLinkStage('connected', 'Link: internet relay (direct link blocked) · lower quality');
+      }
+      avRx.push(u8);
+    });
+
     peer = new CastPeerSession({
       role: 'receiver',
+      onAvPacket: (u8) => {
+        avViaRelay = false;
+        avRx?.push(u8);
+      },
       signaling,
       iceServers,
       shareIceServers: customOnly(iceServers),
       lockAfterPair: settings.lockAfterPair,
       onRemotePeerPaired: (_id, device) => {
         pairedDeviceName = device || 'Phone';
+        sendCaps();
         showCastView();
         showToast(`${pairedDeviceName} paired · Code ${context.verifyCode}`);
       },
@@ -1032,6 +1105,7 @@ export function mountReceiver(root, { showToast }) {
       },
       onControlMessage: handleControlMessage,
       onStats: ({ width, height, fps, rttMs, kbps, codec, bytes, framesDecoded }) => {
+        if (avRx) return; // the codec path reports its own stats
         if (activeStageMode !== 'video') {
           decodeWatch.ticks = 0;
           elCastStatsPill.textContent = rttMs != null ? `${rttMs} ms` : '';
@@ -1119,6 +1193,7 @@ export function mountReceiver(root, { showToast }) {
 
   elUnmutePrompt.addEventListener('click', () => {
     setMuteState(false);
+    avRx?.resumeAudio();
     elRemoteVideo.play().catch(() => {});
     activeDirectVideo?.play().catch(() => {});
   });

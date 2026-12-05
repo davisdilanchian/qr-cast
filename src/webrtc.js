@@ -30,6 +30,9 @@ export class CastPeerSession {
     this.onControlMessage = opts.onControlMessage || (() => {});
     this.onStats = opts.onStats || (() => {});
     this.onLinkInfo = opts.onLinkInfo || (() => {});
+    // WebCodecs media path: binary packets over a 'qrcast-av' DataChannel, or through the relay
+    this.onAvPacket = opts.onAvPacket || null;
+    this.avDc = null;
     // Receiver-only: extra ICE servers (e.g. TURN) shared with the phone inside the encrypted 'ready'
     this.shareIceServers = Array.isArray(opts.shareIceServers) ? opts.shareIceServers : [];
     this.linkTimer = null;
@@ -61,6 +64,7 @@ export class CastPeerSession {
       // immediately on QR scan (even before the user picks Mirror/Camera/Media).
       const dc = this.pc.createDataChannel('qrcast-control', { ordered: true });
       this._attachDataChannel(dc);
+      this._attachAvChannel(this.pc.createDataChannel('qrcast-av', { ordered: true }));
 
       // Announce presence until receiver acknowledges
       const sendHello = () => {
@@ -103,6 +107,12 @@ export class CastPeerSession {
           this.resetForNextPeer();
         }
       }
+      return;
+    }
+
+    // Control messages that came through the relay because the direct link is down
+    if (msg.type === 'ctl') {
+      if (msg.from === this.remotePeerId && msg.data && typeof msg.data === 'object') this._handleControl(msg.data);
       return;
     }
 
@@ -290,13 +300,42 @@ export class CastPeerSession {
    * @returns {boolean}
    */
   sendControl(obj) {
-    if (!this.dc || this.dc.readyState !== 'open') return false;
+    if (!this.dc || this.dc.readyState !== 'open') {
+      // No direct link: small control messages still reach the paired peer through the relay.
+      if (this.remotePeerId && !this.closed) {
+        this.signaling.send('ctl', obj);
+        return true;
+      }
+      return false;
+    }
     try {
       this.dc.send(JSON.stringify(obj));
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** True when media packets go straight to the peer (else they go through the relay). */
+  get avDirect() {
+    return this.avDc?.readyState === 'open';
+  }
+
+  /** Send one binary media packet: direct DataChannel if open, otherwise the encrypted relay. */
+  sendAv(u8) {
+    if (this.avDirect) {
+      try {
+        this.avDc.send(u8);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return this.remotePeerId ? this.signaling.sendAv(u8) : false;
+  }
+
+  avBacklog() {
+    return this.avDirect ? this.avDc.bufferedAmount : this.signaling.avBacklog();
   }
 
   /**
@@ -365,6 +404,10 @@ export class CastPeerSession {
     this.remotePeerId = null;
     this.remoteStream = null;
     this.onRemoteStream(null);
+    if (this.avDc) {
+      try { this.avDc.close(); } catch { /* ignore */ }
+      this.avDc = null;
+    }
     if (this.dc) {
       try { this.dc.close(); } catch { /* ignore */ }
       this.dc = null;
@@ -384,6 +427,10 @@ export class CastPeerSession {
     clearTimeout(this.reconnectTimer);
     this._clearLinkTimer();
     this._stopStats();
+    if (this.avDc) {
+      try { this.avDc.close(); } catch { /* ignore */ }
+      this.avDc = null;
+    }
     if (this.dc) {
       try { this.dc.close(); } catch { /* ignore */ }
       this.dc = null;
@@ -445,7 +492,8 @@ export class CastPeerSession {
     };
 
     pc.ondatachannel = (evt) => {
-      this._attachDataChannel(evt.channel);
+      if (evt.channel.label === 'qrcast-av') this._attachAvChannel(evt.channel);
+      else this._attachDataChannel(evt.channel);
     };
 
     pc.ontrack = (evt) => {
@@ -555,22 +603,35 @@ export class CastPeerSession {
     };
     dc.onmessage = (evt) => {
       try {
-        const msg = JSON.parse(evt.data);
-        if (msg?.kind === 'codec-fallback') {
-          this._fallbackToVp8();
-          return;
-        }
-        if (msg?.kind === 'bye') {
-          this.onConnectionState('peer-disconnected');
-          if (this.role === 'receiver') {
-            this.resetForNextPeer();
-          }
-          return;
-        }
-        this.onControlMessage(msg);
+        this._handleControl(JSON.parse(evt.data));
       } catch {
         // ignore malformed control packets
       }
+    };
+  }
+
+  _handleControl(msg) {
+    if (msg?.kind === 'codec-fallback') {
+      this._fallbackToVp8();
+      return;
+    }
+    if (msg?.kind === 'bye') {
+      this.onConnectionState('peer-disconnected');
+      if (this.role === 'receiver') {
+        this.resetForNextPeer();
+      }
+      return;
+    }
+    this.onControlMessage(msg);
+  }
+
+  _attachAvChannel(dc) {
+    this.avDc = dc;
+    dc.binaryType = 'arraybuffer';
+    dc.bufferedAmountLowThreshold = 64 * 1024;
+    dc.onopen = () => this.onControlMessage({ kind: 'av-link', direct: true });
+    dc.onmessage = (evt) => {
+      if (this.onAvPacket && evt.data instanceof ArrayBuffer) this.onAvPacket(new Uint8Array(evt.data));
     };
   }
 

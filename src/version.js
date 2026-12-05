@@ -1,2 +1,2 @@
 /** Bump on every release; shown in the corner of every screen so devices can confirm which build they run. */
-export const APP_VERSION = '1.7.1';
+export const APP_VERSION = '1.8.0';
