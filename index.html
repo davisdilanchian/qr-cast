@@ -12,11 +12,36 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles/main.css" />
+  <link rel="stylesheet" href="./styles/main.css" id="main-css" />
 </head>
 <body>
   <div id="app" aria-live="polite"></div>
   <div class="toast-container" id="toast-container" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="./src/app.js"></script>
+  <script>
+    // GitHub Pages lets browsers cache files for 10 minutes, so a fresh deploy could run old code.
+    // Read the version uncached, then map every module (and the stylesheet) to ?v=<version>.
+    // Keep MODULES in step with src/ (tests/verify.mjs checks this).
+    (function () {
+      var MODULES = ['app', 'av-cast', 'crypto', 'mqtt-ws', 'qr', 'receiver-ui', 'sender-ui', 'signaling', 'version', 'webrtc'];
+      function boot(v) {
+        var base = new URL('./src/', location.href).href;
+        var imports = {};
+        MODULES.forEach(function (m) { imports[base + m + '.js'] = base + m + '.js?v=' + v; });
+        var map = document.createElement('script');
+        map.type = 'importmap';
+        map.textContent = JSON.stringify({ imports: imports });
+        document.head.appendChild(map);
+        document.getElementById('main-css').href = './styles/main.css?v=' + v;
+        var app = document.createElement('script');
+        app.type = 'module';
+        app.src = './src/app.js?v=' + v;
+        document.body.appendChild(app);
+      }
+      fetch('./src/version.js', { cache: 'no-store' })
+        .then(function (r) { return r.text(); })
+        .then(function (t) { boot((t.match(/'([\d.]+)'/) || [])[1] || String(Date.now())); })
+        .catch(function () { boot(String(Date.now())); });
+    })();
+  </script>
 </body>
 </html>

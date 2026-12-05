@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import {
   generateSessionSecret,
   deriveSessionContext,
@@ -113,4 +114,14 @@ function testQrEncoder() {
 await testCrypto();
 testMqttCodec();
 testQrEncoder();
+// index.html version-stamps every module through an import map; a module missing from that list
+// would be served from a stale browser cache after a deploy.
+{
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const listed = JSON.parse(html.match(/var MODULES = (\[[^\]]*\])/)[1].replace(/'/g, '"'));
+  const files = readdirSync(new URL('../src/', import.meta.url)).filter((f) => f.endsWith('.js')).map((f) => f.slice(0, -3));
+  assert.deepEqual([...listed].sort(), files.sort(), 'index.html MODULES must list every src/*.js');
+  console.log('✓ index.html module list matches src/');
+}
+
 console.log('All verification tests passed!');
