@@ -73,6 +73,8 @@ struct ContentView: View {
 
             StreamOptions()
 
+            RelayOptions()
+
             HStack {
                 Button("Scan a different display") { scanning = true }
                 Spacer()
@@ -293,5 +295,54 @@ struct QRScanner: UIViewControllerRepresentable {
                 if let s = b.payloadStringValue { onCode(s) }
             }
         }
+    }
+}
+
+/// TURN relay for cellular and other networks that block direct device-to-device links.
+struct RelayOptions: View {
+    @EnvironmentObject var model: AppModel
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Needed on cellular data and on networks that block direct links (cars, TVs, guest or office Wi-Fi). Paste a TURN credentials link, e.g. from a free Metered.ca account. Video stays end-to-end encrypted through the relay. Applies the next time you start mirroring.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("https://yourapp.metered.live/api/v1/turn/credentials?apiKey=…", text: $model.relay.credentialsURL, axis: .vertical)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textFieldStyle(.roundedBorder)
+                Text("Or a TURN server").font(.caption.weight(.semibold)).padding(.top, 4)
+                TextField("turn:relay.example.com:3478", text: $model.relay.server)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(.footnote, design: .monospaced))
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    TextField("Username", text: $model.relay.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Password", text: $model.relay.password)
+                }
+                .font(.footnote)
+                .textFieldStyle(.roundedBorder)
+                if !model.relay.isEmpty {
+                    Button("Remove relay", role: .destructive) { model.relay = RelaySettings() }
+                        .font(.footnote)
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            HStack {
+                Text("Relay").font(.headline)
+                Spacer()
+                Text(model.relay.isEmpty ? "Off" : "On")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(model.relay.isEmpty ? Color.secondary : Color.green)
+            }
+        }
+        .onAppear { if let live = model.live, live.state.hasPrefix("Can't reach") { expanded = true } }
     }
 }

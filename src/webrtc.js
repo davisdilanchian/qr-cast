@@ -108,6 +108,8 @@ export class CastPeerSession {
 
     if (msg.type === 'hello' && this.role === 'receiver') {
       this.remotePeerId = msg.from;
+      // The phone may bring its own TURN relay (e.g. configured in the iPhone app): use it here too.
+      this._addIceServers(msg.data?.iceServers);
       this.onRemotePeerPaired(msg.from, msg.data?.device || 'Phone');
       this._armLinkTimer();
       await this.signaling.send('ready', { target: msg.from, iceServers: this.shareIceServers });
@@ -118,15 +120,7 @@ export class CastPeerSession {
       if (!this.remotePeerId) {
         this.remotePeerId = msg.from;
         clearInterval(this.helloTimer);
-        const shared = msg.data?.iceServers;
-        if (Array.isArray(shared) && shared.length > 0 && this.pc?.setConfiguration) {
-          try {
-            const cfg = this.pc.getConfiguration();
-            this.pc.setConfiguration({ ...cfg, iceServers: [...shared, ...(cfg.iceServers || [])] });
-          } catch (err) {
-            console.warn('[WebRTC] could not apply shared ICE servers:', err);
-          }
-        }
+        this._addIceServers(msg.data?.iceServers);
         this.onRemotePeerPaired(msg.from, 'Display');
         this._armLinkTimer();
         await this._negotiate();
@@ -467,7 +461,9 @@ export class CastPeerSession {
           this.onRemoteStream(null);
         }
       };
-      this.onRemoteStream(stream);
+      // Remote tracks start muted until media actually flows. Wait for that so the display keeps
+      // showing link status instead of switching to a black video stage that may never get frames.
+      if (!evt.track.muted) this.onRemoteStream(stream);
     };
   }
 
@@ -492,6 +488,18 @@ export class CastPeerSession {
         this.pendingNegotiation = false;
         this._negotiate();
       }
+    }
+  }
+
+  /** Merge ICE servers shared by the other side (TURN relays) into the live connection. */
+  _addIceServers(shared) {
+    if (!Array.isArray(shared) || shared.length === 0 || !this.pc?.setConfiguration) return;
+    try {
+      const cfg = this.pc.getConfiguration();
+      const valid = shared.filter((s) => s && (typeof s.urls === 'string' || Array.isArray(s.urls)));
+      this.pc.setConfiguration({ ...cfg, iceServers: [...valid, ...(cfg.iceServers || [])] });
+    } catch (err) {
+      console.warn('[WebRTC] could not apply shared ICE servers:', err);
     }
   }
 

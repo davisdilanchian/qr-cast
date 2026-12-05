@@ -92,6 +92,15 @@ enum PairingStore {
         }
     }
 
+    /// TURN relay for networks that block direct links. Read when mirroring starts.
+    static var relay: RelaySettings {
+        get {
+            defaults.data(forKey: "relaySettings")
+                .flatMap { try? JSONDecoder().decode(RelaySettings.self, from: $0) } ?? RelaySettings()
+        }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "relaySettings") }
+    }
+
     /// Live broadcast state the extension writes about once a second and the app shows.
     /// A stale heartbeat means the extension is gone (stopped, or killed by iOS).
     static var live: LiveStatus? {

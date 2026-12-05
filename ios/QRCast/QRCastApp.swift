@@ -21,6 +21,9 @@ final class AppModel: ObservableObject {
         didSet { if settings != oldValue { PairingStore.settings = settings } }
     }
     @Published var live: LiveStatus?
+    @Published var relay: RelaySettings = PairingStore.relay {
+        didSet { if relay != oldValue { PairingStore.relay = relay } }
+    }
     @Published var scanError: String?
     private var timer: Timer?
 

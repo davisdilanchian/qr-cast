@@ -25,6 +25,11 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
     private var helloTimer: DispatchSourceTimer?
     private var pendingCandidates: [RTCIceCandidate] = []
     private var closed = false
+    /// TURN relay servers from the app's Relay setting, also sent to the display in 'hello'.
+    private var relayServers: [IceServerSpec] = []
+    private var linkTimer: DispatchSourceTimer?
+    private var connected = false
+    private var forceVp8 = false
     var onStatus: (LiveStatus) -> Void = { _ in }
     var onFatal: (String) -> Void = { _ in }
 
@@ -82,19 +87,27 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
             guard let self, self.remotePeerId == nil, n > 0 else { return }
             self.setState("Looking for the display…")
         }
-        queue.async { [self] in
-            makePeerConnection()
-            signaling.start()
-            setState("Connecting to relay…")
-            startStats()
-            let t = DispatchSource.makeTimerSource(queue: queue)
-            t.schedule(deadline: .now(), repeating: 1.8)
-            t.setEventHandler { [weak self] in
-                guard let self, self.remotePeerId == nil else { return }
-                self.signaling.send("hello", ["role": "sender", "device": "iPhone (app)"])
+        queue.async { [self] in setState("Preparing relay…") }
+        PairingStore.relay.resolve { [weak self] servers in
+            guard let self else { return }
+            self.queue.async { [self] in
+                guard !closed else { return }
+                relayServers = servers
+                makePeerConnection()
+                signaling.start()
+                setState("Connecting to relay…")
+                startStats()
+                let t = DispatchSource.makeTimerSource(queue: queue)
+                t.schedule(deadline: .now(), repeating: 1.8)
+                t.setEventHandler { [weak self] in
+                    guard let self, self.remotePeerId == nil else { return }
+                    var hello: [String: Any] = ["role": "sender", "device": "iPhone (app)"]
+                    if !self.relayServers.isEmpty { hello["iceServers"] = self.relayServers.map(\.json) }
+                    self.signaling.send("hello", hello)
+                }
+                t.resume()
+                helloTimer = t
             }
-            t.resume()
-            helloTimer = t
         }
     }
 
@@ -125,6 +138,7 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
             closed = true
             helloTimer?.cancel()
             statsTimer?.cancel()
+            linkTimer?.cancel()
             sendControl(["kind": "stop-cast"])
             sendControl(["kind": "bye"])
             signaling.send("bye")
@@ -148,7 +162,10 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
             guard remotePeerId == nil else { return }
             remotePeerId = from
             helloTimer?.cancel()
+            // The display may share its own TURN relay (Settings on the display).
+            addIceServers(IceServerSpec.parse(data["iceServers"]))
             setState("Display found, connecting…")
+            armLinkTimer()
             negotiate()
         case "busy":
             if let target = data["target"] as? String, target != signaling.peerId { return }
@@ -217,7 +234,7 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
 
     private func makePeerConnection() {
         let config = RTCConfiguration()
-        config.iceServers = [
+        config.iceServers = relayServers.map(Self.rtcServer) + [
             RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]),
             RTCIceServer(urlStrings: ["stun:stun.cloudflare.com:3478"]),
         ]
@@ -234,6 +251,7 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
         let dcConfig = RTCDataChannelConfiguration()
         dcConfig.isOrdered = true
         dc = pc.dataChannel(forLabel: "qrcast-control", configuration: dcConfig)
+        dc?.delegate = self
 
         let track = factory.videoTrack(with: videoSource, trackId: "qrcast-screen")
         track.isEnabled = true
@@ -251,6 +269,46 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
             try? tx.setCodecPreferences(h264 + codecs.filter { $0.name.lowercased() != "h264" }, error: ())
         }
         applyToSender()
+    }
+
+    private static func rtcServer(_ s: IceServerSpec) -> RTCIceServer {
+        RTCIceServer(urlStrings: s.urls, username: s.username, credential: s.credential)
+    }
+
+    /// Adds relay servers to the live connection (before the offer, so they're gathered).
+    private func addIceServers(_ extra: [IceServerSpec]) {
+        guard let pc, !extra.isEmpty else { return }
+        let config = pc.configuration
+        config.iceServers = extra.map(Self.rtcServer) + config.iceServers
+        _ = pc.setConfiguration(config)
+    }
+
+    /// If no route forms soon after pairing, say why instead of "connecting…" forever.
+    private func armLinkTimer() {
+        linkTimer?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 15)
+        t.setEventHandler { [weak self] in
+            guard let self, !self.closed, !self.connected else { return }
+            let hasRelay = self.pc?.configuration.iceServers.contains { $0.urlStrings.contains { $0.hasPrefix("turn") } } ?? false
+            self.setState(!hasRelay
+                ? "Can't reach the display directly. Add a TURN relay under Relay below, or put both on the same Wi-Fi (e.g. your Personal Hotspot)."
+                : "Can't reach the display, even through the relay. Check the Relay settings below.")
+        }
+        t.resume()
+        linkTimer = t
+    }
+
+    /// The display can't show H.264 (some TV/car browsers): renegotiate with VP8 only.
+    private func fallbackToVp8() {
+        guard !forceVp8, let tx = transceiver else { return }
+        forceVp8 = true
+        let codecs = factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindVideo).codecs
+        let vp8 = codecs.filter { $0.name.lowercased() == "vp8" }
+        guard !vp8.isEmpty else { return }
+        let rest = codecs.filter { !["vp8", "h264"].contains($0.name.lowercased()) }
+        try? tx.setCodecPreferences(vp8 + rest, error: ())
+        negotiate()
     }
 
     /// Writes state plus outbound video stats about once a second (also the app's heartbeat).
@@ -307,7 +365,12 @@ extension MirrorPeer: RTCPeerConnectionDelegate {
 
     func peerConnection(_ pc: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
         switch newState {
-        case .connected: queue.async { self.setState("Mirroring") }
+        case .connected:
+            queue.async {
+                self.connected = true
+                self.linkTimer?.cancel()
+                self.setState("Mirroring")
+            }
         case .disconnected: queue.async { self.setState("Connection unstable, retrying…") }
         case .failed:
             queue.async { self.setState("Connection lost, retrying…") }
@@ -327,4 +390,20 @@ extension MirrorPeer: RTCPeerConnectionDelegate {
     func peerConnection(_ pc: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
     func peerConnection(_ pc: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
     func peerConnection(_ pc: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+}
+
+extension MirrorPeer: RTCDataChannelDelegate {
+    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+
+    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard !buffer.isBinary,
+              let obj = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any],
+              let kind = obj["kind"] as? String else { return }
+        queue.async { [self] in
+            switch kind {
+            case "codec-fallback": fallbackToVp8()
+            default: break
+            }
+        }
+    }
 }
