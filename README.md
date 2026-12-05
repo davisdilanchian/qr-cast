@@ -21,6 +21,8 @@ A zero-backend, static **GitHub Pages** web app that turns any browser screen in
    - **Cast Photos & Videos**: Select photos (transferred at full crisp resolution over the encrypted DataChannel) or local videos (streamed live over WebRTC with playback controls).
    - **Live Whiteboard & Cast Card**: Sketch in real time on the paired display, or cast a YouTube video (`youtube-nocookie.com`) or full-screen text card.
 
+> **iPhone:** iOS pauses any web page when you leave it, so true background mirroring needs the native **QR Cast iPhone app** in `ios/`. It scans the same QR code (or opens from the "Mirror with the QR Cast app" button on the phone page) and runs a ReplayKit broadcast extension that uses the same encrypted MQTT signaling and WebRTC. The receiver page needs no changes. On the web, iPhones get a "keep this page open" note and an AirPlay guide, and the display shows "Paused – phone left QR Cast" when the phone leaves the page.
+
 > **Mobile Browser Screen-Mirroring Note:** iOS Safari and most mobile Chrome builds intentionally restrict `navigator.mediaDevices.getDisplayMedia()` (OS-level screen capture) from web pages. When scanned from those browsers, QR Cast detects this cleanly and guides you to one-tap **Media Cast**, **Live Camera**, and **Live Whiteboard** modes immediately.
 
 ## Deploy to GitHub Pages
@@ -65,5 +67,10 @@ qr-cast/
 │   ├── receiver-ui.js          # Big-screen QR display, full-bleed player & HUD
 │   └── sender-ui.js            # Phone controller (Mirror, Camera, Media, Board)
 ├── tests/verify.mjs            # Automated verification tests
+├── ios/                        # Native iPhone app (XcodeGen: `cd ios && xcodegen generate`)
+│   ├── QRCast/                 # SwiftUI app: QR scan, qrcast:// link, broadcast button
+│   ├── QRCastBroadcast/        # ReplayKit upload extension + WebRTC sender (H.264)
+│   ├── Shared/                 # Swift ports of crypto.js, mqtt-ws.js, signaling.js
+│   └── scripts/crypto-crosscheck.sh  # Checks Swift crypto against src/crypto.js
 └── .github/workflows/pages.yml # GitHub Pages deployment workflow
 ```

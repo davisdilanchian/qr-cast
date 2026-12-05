@@ -24,10 +24,16 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
   const supportsScreenShare = Boolean(
     navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function'
   );
+  // iPadOS reports itself as a Mac, so also check for touch.
+  const isAppleMobile =
+    /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+    (/Macintosh/i.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1);
+  // The native QR Cast app pairs with the same secret and keeps mirroring in the background.
+  const nativeAppLink = `qrcast://pair?c=${encodeURIComponent(secret)}`;
 
   let signaling = null;
   let peer = null;
-  let activeMode = supportsScreenShare ? 'mirror' : 'watch';
+  let activeMode = supportsScreenShare || isAppleMobile ? 'mirror' : 'watch';
   let activeStream = null;
   let activeCastType = null; // 'mirror' | 'camera' | 'video-file' | 'photo' | 'board' | 'card' | 'watch' | null
   let facingMode = 'environment';
@@ -71,6 +77,10 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         <button type="button" class="btn btn-danger" id="btn-sender-disconnect">Disconnect</button>
       </header>
 
+      <div class="stay-note ${isAppleMobile ? '' : 'hidden'}" id="stay-note" role="note">
+        Keep this page open while casting. iPhone pauses the cast when you switch apps or lock the screen.
+      </div>
+
       <nav class="mode-tabs mode-tabs-5" role="tablist" aria-label="Casting modes">
         <button type="button" class="mode-tab" data-mode="mirror" role="tab">Mirror</button>
         <button type="button" class="mode-tab" data-mode="watch" role="tab">Watch</button>
@@ -80,14 +90,32 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
       </nav>
 
       <!-- MODE 1: Screen Mirror -->
-      <section class="sender-panel hidden" id="panel-mirror">
+      <section class="sender-panel hidden ${isAppleMobile ? 'apple-mobile' : ''}" id="panel-mirror">
         <h1 class="panel-heading">Mirror Display</h1>
         <p class="panel-desc">Stream your screen or a browser tab directly into QR Cast over encrypted WebRTC.</p>
 
-        <div class="capability-note ${supportsScreenShare ? 'hidden' : ''}" id="mirror-unsupported-note">
-          <strong>Mobile browser screen-capture restriction</strong>
-          iOS Safari and some mobile browsers do not expose OS-level screen mirroring to web pages. Use <b>Watch</b> (YouTube, Vimeo, Twitch, direct streams), <b>Media</b> (photos/videos), or <b>Camera</b> right now.
-        </div>
+        ${
+          isAppleMobile
+            ? `<div class="ios-mirror-card" id="ios-mirror-card">
+                <strong>Mirror your iPhone screen</strong>
+                <p>iPhone browsers can't share the screen, and they pause any cast when you leave this page.</p>
+                <a class="btn btn-primary btn-lg" id="btn-open-native" href="${nativeAppLink}">Mirror with the QR Cast app</a>
+                <p class="ios-mirror-hint">The app keeps mirroring while you use other apps. It pairs with this display automatically.</p>
+                <details class="airplay-guide">
+                  <summary>No app? Use AirPlay instead</summary>
+                  <ol>
+                    <li>Swipe down from the top-right corner to open Control Center.</li>
+                    <li>Tap <b>Screen Mirroring</b>.</li>
+                    <li>Pick a Mac (macOS Monterey or later), an Apple TV, or an AirPlay 2 TV. A Windows PC needs a receiver app such as AirServer.</li>
+                  </ol>
+                  <p>AirPlay mirrors every app, but it doesn't go through QR Cast.</p>
+                </details>
+              </div>`
+            : `<div class="capability-note ${supportsScreenShare ? 'hidden' : ''}" id="mirror-unsupported-note">
+                <strong>Mobile browser screen-capture restriction</strong>
+                This browser does not expose screen mirroring to web pages. Use <b>Watch</b> (YouTube, Vimeo, Twitch, direct streams), <b>Media</b> (photos/videos), or <b>Camera</b> right now.
+              </div>`
+        }
 
         <div class="surface-tip ${supportsScreenShare ? '' : 'hidden'}" id="mirror-surface-banner">
           <strong>Keep mirroring when switching tabs or apps</strong>
@@ -1163,7 +1191,11 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
 
   // Re-acquire sender Wake Lock when returning to the controller tab while casting.
   // Pause the on-page mirror preview while hidden so the phone isn't decoding its own capture.
+  // Tell the display when this page is hidden: iOS suspends it, so the display would otherwise show a frozen frame.
   const onVisibility = () => {
+    if (activeCastType) {
+      peer?.sendControl({ kind: 'sender-away', away: document.visibilityState !== 'visible' });
+    }
     if (document.visibilityState === 'visible') {
       if (activeCastType === 'mirror') {
         startBackgroundKeepAlive('Screen Mirroring');

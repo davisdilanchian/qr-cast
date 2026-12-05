@@ -1,0 +1,530 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		051B709E2808D9F98402EF6B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6DC0CC53BB09EFB8A21B4161 /* Assets.xcassets */; };
+		06736AF4CC4FA0723E505F2E /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 73752CAD1032906C419C38DD /* WebRTC */; };
+		0D69BC01CD25ED96DF244865 /* StreamSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 132A83A5C0BD0F660474A20B /* StreamSettings.swift */; };
+		185FA6565624F12FB03DAC3F /* QRCastApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDCB5E615709C16C9470CF2 /* QRCastApp.swift */; };
+		1FF540ACE6C4317AA2B8B702 /* Signaling.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF24ED8FA628A96FFBFE869 /* Signaling.swift */; };
+		39318C372B9BC6FD9B3806CF /* StreamSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 132A83A5C0BD0F660474A20B /* StreamSettings.swift */; };
+		512561E583FC1DE358AE4A8D /* Signaling.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF24ED8FA628A96FFBFE869 /* Signaling.swift */; };
+		93F5B24DF4E533E16004E223 /* SessionCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E392904C70E009EB8F9C63 /* SessionCrypto.swift */; };
+		964F315965B2A6D2A7AF925E /* QRCastBroadcast.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7514C5BC689AF45975EB7718 /* QRCastBroadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A2F62E6049D18A6F3C7BBBF7 /* MirrorPeer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EC52E65243A33B89F2E2568 /* MirrorPeer.swift */; };
+		A940DB825A814FDFDEABD12A /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 1C946DF11861B39DF8A2EEB0 /* WebRTC */; };
+		D1465F6EA5F65F5994DEA938 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D58E72708B2294607026FD5A /* ContentView.swift */; };
+		DBD85FD9D3B9D28E1CF20019 /* SessionCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E392904C70E009EB8F9C63 /* SessionCrypto.swift */; };
+		E33C8CC5001F6DFBD1FF4480 /* MQTTClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BF4E10CFA0A292B56382720 /* MQTTClient.swift */; };
+		E72872E052414E97AB74A216 /* MQTTClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BF4E10CFA0A292B56382720 /* MQTTClient.swift */; };
+		F393648BBCDAD1B75B60A20D /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECBD8F9156413DDDE329DB52 /* SampleHandler.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0E60089CDAA757862884E510 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0983708BE817D2E81D27278B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6011BA3F30EB05426D8018F1;
+			remoteInfo = QRCastBroadcast;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		236E3A4FD9FD53C3BA1CC363 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				964F315965B2A6D2A7AF925E /* QRCastBroadcast.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		132A83A5C0BD0F660474A20B /* StreamSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamSettings.swift; sourceTree = "<group>"; };
+		1BF4E10CFA0A292B56382720 /* MQTTClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MQTTClient.swift; sourceTree = "<group>"; };
+		1EC52E65243A33B89F2E2568 /* MirrorPeer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorPeer.swift; sourceTree = "<group>"; };
+		30838F142FD9FBD7E22DEDF9 /* QRCast.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QRCast.entitlements; sourceTree = "<group>"; };
+		4A9C4A9F2DADDE2E1D73D5BA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		5F8B218656AA876F185FDD67 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		6DC0CC53BB09EFB8A21B4161 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		7514C5BC689AF45975EB7718 /* QRCastBroadcast.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = QRCastBroadcast.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		78E392904C70E009EB8F9C63 /* SessionCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionCrypto.swift; sourceTree = "<group>"; };
+		9C6018ADD9122BE50E956688 /* QRCastBroadcast.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QRCastBroadcast.entitlements; sourceTree = "<group>"; };
+		B0C6BD088742CA3AADF5C71B /* QRCast.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = QRCast.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D58E72708B2294607026FD5A /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		ECBD8F9156413DDDE329DB52 /* SampleHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleHandler.swift; sourceTree = "<group>"; };
+		EDDCB5E615709C16C9470CF2 /* QRCastApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRCastApp.swift; sourceTree = "<group>"; };
+		FAF24ED8FA628A96FFBFE869 /* Signaling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Signaling.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		591DCB1CE218420846D54FB3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				06736AF4CC4FA0723E505F2E /* WebRTC in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B27D5964FC7A7A09DC47A0CE /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A940DB825A814FDFDEABD12A /* WebRTC in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		09A37304786164D6BE88E70C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B0C6BD088742CA3AADF5C71B /* QRCast.app */,
+				7514C5BC689AF45975EB7718 /* QRCastBroadcast.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		1FD145F52282D49451F81064 /* QRCast */ = {
+			isa = PBXGroup;
+			children = (
+				6DC0CC53BB09EFB8A21B4161 /* Assets.xcassets */,
+				D58E72708B2294607026FD5A /* ContentView.swift */,
+				4A9C4A9F2DADDE2E1D73D5BA /* Info.plist */,
+				30838F142FD9FBD7E22DEDF9 /* QRCast.entitlements */,
+				EDDCB5E615709C16C9470CF2 /* QRCastApp.swift */,
+			);
+			path = QRCast;
+			sourceTree = "<group>";
+		};
+		98ED614075A1BCACAE2D8281 = {
+			isa = PBXGroup;
+			children = (
+				1FD145F52282D49451F81064 /* QRCast */,
+				F25B43A5CA22BE55F52D924D /* QRCastBroadcast */,
+				D69B32472E1D81DA196C4EE6 /* Shared */,
+				09A37304786164D6BE88E70C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D69B32472E1D81DA196C4EE6 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				1BF4E10CFA0A292B56382720 /* MQTTClient.swift */,
+				78E392904C70E009EB8F9C63 /* SessionCrypto.swift */,
+				FAF24ED8FA628A96FFBFE869 /* Signaling.swift */,
+				132A83A5C0BD0F660474A20B /* StreamSettings.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		F25B43A5CA22BE55F52D924D /* QRCastBroadcast */ = {
+			isa = PBXGroup;
+			children = (
+				5F8B218656AA876F185FDD67 /* Info.plist */,
+				1EC52E65243A33B89F2E2568 /* MirrorPeer.swift */,
+				9C6018ADD9122BE50E956688 /* QRCastBroadcast.entitlements */,
+				ECBD8F9156413DDDE329DB52 /* SampleHandler.swift */,
+			);
+			path = QRCastBroadcast;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6011BA3F30EB05426D8018F1 /* QRCastBroadcast */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B16E670387B180DC2E1A5F61 /* Build configuration list for PBXNativeTarget "QRCastBroadcast" */;
+			buildPhases = (
+				0353F020C47C644203897A99 /* Sources */,
+				B27D5964FC7A7A09DC47A0CE /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = QRCastBroadcast;
+			packageProductDependencies = (
+				1C946DF11861B39DF8A2EEB0 /* WebRTC */,
+			);
+			productName = QRCastBroadcast;
+			productReference = 7514C5BC689AF45975EB7718 /* QRCastBroadcast.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		CCAF578AA2B64C52C9359786 /* QRCast */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 59EB80EB5D54418C70094521 /* Build configuration list for PBXNativeTarget "QRCast" */;
+			buildPhases = (
+				05F33933F92FED9137B909D1 /* Sources */,
+				FBFEDC66B27E5E31D98552E9 /* Resources */,
+				591DCB1CE218420846D54FB3 /* Frameworks */,
+				236E3A4FD9FD53C3BA1CC363 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				2FE74D066B1D3B5CB9CCCFAF /* PBXTargetDependency */,
+			);
+			name = QRCast;
+			packageProductDependencies = (
+				73752CAD1032906C419C38DD /* WebRTC */,
+			);
+			productName = QRCast;
+			productReference = B0C6BD088742CA3AADF5C71B /* QRCast.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		0983708BE817D2E81D27278B /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					6011BA3F30EB05426D8018F1 = {
+						DevelopmentTeam = UV4L4ANNQS;
+						ProvisioningStyle = Automatic;
+					};
+					CCAF578AA2B64C52C9359786 = {
+						DevelopmentTeam = UV4L4ANNQS;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = B8C0CB6C97E8D4FE7070CFA6 /* Build configuration list for PBXProject "QRCast" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 98ED614075A1BCACAE2D8281;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				15AE33E7C7B2BCEFDDD7C5FC /* XCRemoteSwiftPackageReference "WebRTC" */,
+			);
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				CCAF578AA2B64C52C9359786 /* QRCast */,
+				6011BA3F30EB05426D8018F1 /* QRCastBroadcast */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FBFEDC66B27E5E31D98552E9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				051B709E2808D9F98402EF6B /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0353F020C47C644203897A99 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E33C8CC5001F6DFBD1FF4480 /* MQTTClient.swift in Sources */,
+				A2F62E6049D18A6F3C7BBBF7 /* MirrorPeer.swift in Sources */,
+				F393648BBCDAD1B75B60A20D /* SampleHandler.swift in Sources */,
+				93F5B24DF4E533E16004E223 /* SessionCrypto.swift in Sources */,
+				512561E583FC1DE358AE4A8D /* Signaling.swift in Sources */,
+				0D69BC01CD25ED96DF244865 /* StreamSettings.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		05F33933F92FED9137B909D1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D1465F6EA5F65F5994DEA938 /* ContentView.swift in Sources */,
+				E72872E052414E97AB74A216 /* MQTTClient.swift in Sources */,
+				185FA6565624F12FB03DAC3F /* QRCastApp.swift in Sources */,
+				DBD85FD9D3B9D28E1CF20019 /* SessionCrypto.swift in Sources */,
+				1FF540ACE6C4317AA2B8B702 /* Signaling.swift in Sources */,
+				39318C372B9BC6FD9B3806CF /* StreamSettings.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		2FE74D066B1D3B5CB9CCCFAF /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6011BA3F30EB05426D8018F1 /* QRCastBroadcast */;
+			targetProxy = 0E60089CDAA757862884E510 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		41F1B33BDC9F01496196ADC0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = UV4L4ANNQS;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		5630DA251D1AB625C703AA9F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = QRCast/QRCast.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = QRCast/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.davisdilanchian.qrcast;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		847567348BEAD63983B9596C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = UV4L4ANNQS;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		8F3A7E7FF3C5B154713AB95B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = QRCastBroadcast/QRCastBroadcast.entitlements;
+				INFOPLIST_FILE = QRCastBroadcast/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.davisdilanchian.qrcast.broadcast;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D70B50943576A804069A6BF4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = QRCastBroadcast/QRCastBroadcast.entitlements;
+				INFOPLIST_FILE = QRCastBroadcast/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.davisdilanchian.qrcast.broadcast;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FA5C92F86ACA70487E882DB9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = QRCast/QRCast.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = QRCast/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.davisdilanchian.qrcast;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		59EB80EB5D54418C70094521 /* Build configuration list for PBXNativeTarget "QRCast" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5630DA251D1AB625C703AA9F /* Debug */,
+				FA5C92F86ACA70487E882DB9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B16E670387B180DC2E1A5F61 /* Build configuration list for PBXNativeTarget "QRCastBroadcast" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D70B50943576A804069A6BF4 /* Debug */,
+				8F3A7E7FF3C5B154713AB95B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B8C0CB6C97E8D4FE7070CFA6 /* Build configuration list for PBXProject "QRCast" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				41F1B33BDC9F01496196ADC0 /* Debug */,
+				847567348BEAD63983B9596C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		15AE33E7C7B2BCEFDDD7C5FC /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC";
+			requirement = {
+				kind = exactVersion;
+				version = 158.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		1C946DF11861B39DF8A2EEB0 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 15AE33E7C7B2BCEFDDD7C5FC /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+		73752CAD1032906C419C38DD /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 15AE33E7C7B2BCEFDDD7C5FC /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 0983708BE817D2E81D27278B /* Project object */;
+}

@@ -1,0 +1,72 @@
+name: QRCast
+options:
+  bundleIdPrefix: com.davisdilanchian
+  deploymentTarget:
+    iOS: '17.0'
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC
+    exactVersion: 158.0.0
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    DEVELOPMENT_TEAM: UV4L4ANNQS
+    MARKETING_VERSION: '0.1.0'
+    CURRENT_PROJECT_VERSION: '2'
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: '1'
+targets:
+  QRCast:
+    type: application
+    platform: iOS
+    sources: [QRCast, Shared]
+    dependencies:
+      - target: QRCastBroadcast
+      - package: WebRTC
+    entitlements:
+      path: QRCast/QRCast.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.davisdilanchian.qrcast]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.davisdilanchian.qrcast
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: QRCast/Info.plist
+      properties:
+        CFBundleDisplayName: QR Cast
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: QR Cast uses the camera to scan the pairing code shown on your display.
+        ITSAppUsesNonExemptEncryption: false
+        CFBundleURLTypes:
+          - CFBundleURLName: com.davisdilanchian.qrcast
+            CFBundleURLSchemes: [qrcast]
+  QRCastBroadcast:
+    type: app-extension
+    platform: iOS
+    sources: [QRCastBroadcast, Shared]
+    dependencies:
+      - package: WebRTC
+        embed: false
+    entitlements:
+      path: QRCastBroadcast/QRCastBroadcast.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.davisdilanchian.qrcast]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.davisdilanchian.qrcast.broadcast
+        LD_RUNPATH_SEARCH_PATHS: ['$(inherited)', '@executable_path/Frameworks', '@executable_path/../../Frameworks']
+    info:
+      path: QRCastBroadcast/Info.plist
+      properties:
+        CFBundleDisplayName: QR Cast
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
