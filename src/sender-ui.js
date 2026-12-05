@@ -696,7 +696,6 @@ export async function mountSender(root, { secret, showToast, onExitToReceiver })
         maxBitrate: preset.maxBitrate,
         degradation: preset.degradation,
         contentHint: preset.hint,
-        preferH264: true,
       });
       updateStatusUI('connected');
       showToast('Mirroring to display');

@@ -22,7 +22,7 @@
     .controls { display: flex; flex-wrap: wrap; gap: 10px 22px; padding: 12px 18px; align-items: center; }
     .group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .group > span { color: #a1a1aa; font-size: 13px; margin-right: 4px; }
-    .panels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 0 18px; }
+    .panels { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 0 18px; }
     .panel { background: #15161a; border: 1px solid #ffffff1a; border-radius: 12px; overflow: hidden; }
     .panel canvas { width: 100%; aspect-ratio: 16 / 9; display: block; background: #000; }
     .panel h2 { margin: 0; padding: 8px 12px 0; font-size: 16px; }
@@ -58,7 +58,7 @@
 <body>
   <header>
     <h1>Streaming lab</h1>
-    <p>Live H.264 vs VP8 through a simulated connection. Pick a speed, or run the sweep and send Claude a photo of the results table.</p>
+    <p>Live VP8 video + Opus audio through a simulated connection, the way QR Cast streams from the phone. Pick a speed, or run the sweep and send Claude a photo of the results table.</p>
     <a href="./av.html">Audio/video tests →</a>
     <a href="../">Back to QR Cast</a>
     <div class="meta" id="meta"></div>
@@ -69,7 +69,7 @@
     <div class="group" id="g-delay"><span>Delay</span></div>
     <div class="group" id="g-loss"><span>Loss</span></div>
     <div class="group" id="g-res"><span>Size</span></div>
-    <div class="group"><button type="button" id="adapt" class="on">Adapt bitrate: on</button></div>
+    <div class="group"><button type="button" id="adapt" class="on">Adapt bitrate: on</button><button type="button" id="sound" class="on">Sound: on</button></div>
     <div class="group">
       <button type="button" class="primary" id="start">▶ Start</button>
       <button type="button" id="sweep">Run sweep (≈45 s)</button>
@@ -78,15 +78,14 @@
 
   <div class="panels">
     <div class="panel"><canvas id="v-src"></canvas><h2>Original</h2><div class="stats" id="s-src">not running</div></div>
-    <div class="panel"><canvas id="v-h264"></canvas><h2>H.264</h2><div class="stats" id="s-h264">–</div></div>
-    <div class="panel"><canvas id="v-vp8"></canvas><h2>VP8</h2><div class="stats" id="s-vp8">–</div></div>
+    <div class="panel"><canvas id="v-vp8"></canvas><h2>VP8 + Opus (received)</h2><div class="stats" id="s-vp8">–</div></div>
   </div>
 
   <div class="bottom">
     <div class="card">
       <h3>Sweep results</h3>
       <small>fps shown · delay (ms) · picture quality (dB: 35+ great, 30–35 good, under 28 rough) · freezes</small>
-      <table id="results"><thead><tr><th>Connection</th><th>H.264 fps</th><th>delay</th><th>quality</th><th>VP8 fps</th><th>delay</th><th>quality</th></tr></thead><tbody></tbody></table>
+      <table id="results"><thead><tr><th>Connection</th><th>fps</th><th>delay</th><th>quality</th><th>audio dropouts</th></tr></thead><tbody></tbody></table>
     </div>
     <div class="card">
       <h3>This screen's real internet speed</h3>

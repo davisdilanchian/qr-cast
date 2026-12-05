@@ -185,14 +185,14 @@ export class CastPeerSession {
    * Sender: attach a MediaStream (screen mirror, camera, or captured video) to cast.
    * Replaces any previously attached media stream cleanly.
    * @param {MediaStream | null} stream
-   * @param {{ maxBitrate?: number, degradation?: RTCDegradationPreference, contentHint?: string, preferH264?: boolean }} [opts]
+   * @param {{ maxBitrate?: number, degradation?: RTCDegradationPreference, contentHint?: string }} [opts]
    */
   async setOutboundStream(stream, opts = {}) {
     if (!this.pc) return;
 
     const maxBitrate = opts.maxBitrate || 6_000_000;
     const degradation = opts.degradation || 'balanced';
-    const preferH264 = opts.preferH264 !== false;
+    // VP8 everywhere: every Chromium display (car and TV browsers included) decodes it.
 
     // Remove previous senders
     for (const sender of this.activeSenders) {
@@ -219,13 +219,8 @@ export class CastPeerSession {
         this.activeSenders.push(sender);
         added.push({ track, sender });
 
-        // Prefer H.264 so phones use their hardware video encoder instead of slow software VP8/VP9.
         // Must run synchronously before the queued negotiationneeded offer is created.
-        if (track.kind === 'video' && this.forceVp8) {
-          this._preferVp8(sender);
-        } else if (track.kind === 'video' && preferH264) {
-          this._preferH264(sender);
-        }
+        if (track.kind === 'video') this._preferVp8(sender);
       }
 
       for (const { track, sender } of added) {
@@ -274,25 +269,7 @@ export class CastPeerSession {
     if (changed) await this._negotiate();
   }
 
-  _preferH264(sender) {
-    try {
-      const transceiver = this.pc.getTransceivers().find((t) => t.sender === sender);
-      if (!transceiver?.setCodecPreferences || typeof RTCRtpReceiver?.getCapabilities !== 'function') return;
-      const caps = RTCRtpReceiver.getCapabilities('video');
-      if (!caps?.codecs?.length) return;
-      const h264 = caps.codecs.filter((c) => /h264/i.test(c.mimeType));
-      if (h264.length === 0) return;
-      // Constrained-baseline (profile-level-id 42e0xx) has the widest hardware support
-      h264.sort((a, b) => {
-        const score = (c) => (/profile-level-id=42e0/i.test(c.sdpFmtpLine || '') ? 0 : 1);
-        return score(a) - score(b);
-      });
-      const rest = caps.codecs.filter((c) => !/h264/i.test(c.mimeType));
-      transceiver.setCodecPreferences([...h264, ...rest]);
-    } catch {
-      // Codec preference is an optimization only
-    }
-  }
+
 
   /**
    * Send a structured control/media/board message over the encrypted DataChannel.

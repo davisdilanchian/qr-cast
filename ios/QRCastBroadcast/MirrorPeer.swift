@@ -6,7 +6,7 @@ import WebRTC
 
 /// WebRTC sender that mirrors ReplayKit frames to the web receiver.
 /// Follows the sender role in src/webrtc.js: hello -> ready -> offer, impolite peer,
-/// 'qrcast-control' DataChannel, H.264 preferred.
+/// 'qrcast-control' DataChannel, VP8 video (Opus audio is WebRTC's default).
 final class MirrorPeer: NSObject, @unchecked Sendable {
     private let queue = DispatchQueue(label: "qrcast.peer")
     private let signaling: Signaling
@@ -261,12 +261,13 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
         guard let tx = pc.addTransceiver(with: track, init: initTx) else { return }
         transceiver = tx
 
-        // Prefer hardware H.264, constrained baseline first (as in webrtc.js _preferH264).
+        // VP8 only (as in webrtc.js _preferVp8): every Chromium display can decode it.
         let codecs = factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindVideo).codecs
-        let h264 = codecs.filter { $0.name.lowercased() == "h264" }
-            .sorted { a, _ in (a.parameters["profile-level-id"] ?? "").hasPrefix("42e0") }
-        if !h264.isEmpty {
-            try? tx.setCodecPreferences(h264 + codecs.filter { $0.name.lowercased() != "h264" }, error: ())
+        let vp8 = codecs.filter { $0.name.lowercased() == "vp8" }
+        if !vp8.isEmpty {
+            let rest = codecs.filter { !["vp8", "h264"].contains($0.name.lowercased()) }
+            try? tx.setCodecPreferences(vp8 + rest, error: ())
+            forceVp8 = true
         }
         applyToSender()
     }

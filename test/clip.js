@@ -1,5 +1,6 @@
 /**
  * Shared test clip: 10 s of Big Buck Bunny (640x360, 24 fps), the standard open test movie.
+ * clip.ivf (VP8) and clip.ogg (Opus) feed the streaming lab; the other formats are for the A/V tests.
  * Raw H.264 (Annex B) and IVF (VP8) so pages can decode it with WebCodecs, without <video>.
  */
 export const CLIP_FPS = 24;
@@ -54,12 +55,12 @@ export function parseIvf(buf) {
 }
 
 /**
- * Loops the H.264 clip through a VideoDecoder and hands out one frame per call to next(), for use
+ * Loops the VP8 clip through a VideoDecoder and hands out one frame per call to next(), for use
  * as a live source. Keeps a few decoded frames ready; returns null until the first one is ready.
  */
 export class ClipSource {
-  static async load(url = new URL(`./media/clip.h264${new URL(import.meta.url).search}`, import.meta.url)) {
-    const frames = parseAnnexB(await (await fetch(url)).arrayBuffer());
+  static async load(url = new URL(`./media/clip.ivf${new URL(import.meta.url).search}`, import.meta.url)) {
+    const frames = parseIvf(await (await fetch(url)).arrayBuffer());
     const src = new ClipSource(frames);
     await src.ready;
     return src;
@@ -75,7 +76,7 @@ export class ClipSource {
       output: (f) => { this.queue.push(f); this._resolve?.(); },
       error: (e) => console.warn('clip decode error', e),
     });
-    this.dec.configure({ codec: 'avc1.42E01E', optimizeForLatency: true });
+    this.dec.configure({ codec: 'vp8', optimizeForLatency: true });
     this.ready = new Promise((r) => { this._resolve = r; });
     this.pump();
   }

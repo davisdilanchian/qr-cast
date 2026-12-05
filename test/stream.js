@@ -1,7 +1,7 @@
 /**
- * Streaming lab: a phone-screen-like source is encoded live with WebCodecs (H.264 and VP8),
- * pushed through a simulated connection (bandwidth, delay, loss, queueing), decoded and
- * drawn on canvases. This mirrors the planned car path: phone encodes, display decodes to canvas.
+ * Streaming lab: Big Buck Bunny is encoded live with WebCodecs as VP8 video + Opus audio (what
+ * QR Cast sends from the phone), pushed through a simulated connection (bandwidth, delay, loss,
+ * queueing) that both share, then decoded onto a canvas and played through Web Audio.
  */
 const V = new URL(import.meta.url).search; // ?v=<version>, passed on to everything loaded below
 const { APP_VERSION } = await import(`../src/version.js${V}`);
@@ -46,6 +46,14 @@ $('adapt').addEventListener('click', () => {
   $('adapt').classList.toggle('on', opts.adapt);
   $('adapt').textContent = `Adapt bitrate: ${opts.adapt ? 'on' : 'off (fixed 3 Mbps)'}`;
   onChange('adapt');
+});
+
+let soundOn = true;
+$('sound').addEventListener('click', () => {
+  soundOn = !soundOn;
+  $('sound').classList.toggle('on', soundOn);
+  $('sound').textContent = `Sound: ${soundOn ? 'on' : 'off'}`;
+  if (session) session.gain.gain.value = soundOn ? 1 : 0;
 });
 
 function onChange(key) {
@@ -128,7 +136,7 @@ class Lane {
     this.encN = 0;
     this.lastKick = 0;
     this.reset();
-    this.link = new Link((p) => this.receive(p), (p, why) => this.lost(why));
+    this.link = session.link;
   }
 
   reset() {
@@ -195,7 +203,7 @@ class Lane {
     const data = new Uint8Array(chunk.byteLength);
     chunk.copyTo(data);
     this.st.sends.push([performance.now(), data.byteLength]);
-    this.link.send({ data, type: chunk.type, ts: chunk.timestamp });
+    this.link.send({ lane: this, data, type: chunk.type, ts: chunk.timestamp });
   }
 
   receive(p) {
@@ -266,10 +274,109 @@ class Lane {
   }
 
   close() {
-    this.link.close();
     try { this.enc?.close(); } catch { /* */ }
     try { this.dec?.close(); } catch { /* */ }
   }
+}
+
+// ---------- Opus audio lane: soundtrack -> encoder -> same link -> decoder -> Web Audio ----------
+const SR = 48000;
+class AudioLane {
+  constructor(session) {
+    this.session = session;
+    this.name = 'Opus';
+    this.link = session.link;
+    this.next = 0;
+    this.reset();
+  }
+
+  reset() {
+    this.st = { t0: performance.now(), sent: [], lost: 0, dropouts: 0 };
+  }
+
+  async init() {
+    if (typeof AudioEncoder === 'undefined' || typeof AudioDecoder === 'undefined') return false;
+    const cfg = { codec: 'opus', sampleRate: SR, numberOfChannels: 1, bitrate: 64000 };
+    if (!(await AudioEncoder.isConfigSupported(cfg).catch(() => null))?.supported) return false;
+    this.enc = new AudioEncoder({
+      output: (c) => {
+        const data = new Uint8Array(c.byteLength);
+        c.copyTo(data);
+        this.st.sent.push([performance.now(), data.byteLength]);
+        this.link.send({ lane: this, data, type: 'key', ts: c.timestamp });
+      },
+      error: () => {},
+    });
+    this.enc.configure(cfg);
+    this.dec = new AudioDecoder({ output: (ad) => this.play(ad), error: () => {} });
+    this.dec.configure({ codec: 'opus', sampleRate: SR, numberOfChannels: 1 });
+    return true;
+  }
+
+  /** Encode the slice of soundtrack that goes with video frame n (the clip loops). */
+  encode(n) {
+    const pcm = this.session.pcm;
+    if (!pcm || this.enc?.state !== 'configured') return;
+    const per = Math.round(SR / FPS);
+    const slice = new Float32Array(per);
+    for (let i = 0, k = (n * per) % pcm.length; i < per; i++, k = (k + 1) % pcm.length) slice[i] = pcm[k];
+    const ad = new AudioData({ format: 'f32', sampleRate: SR, numberOfFrames: per, numberOfChannels: 1, timestamp: Math.round((n * 1e6) / FPS), data: slice });
+    this.enc.encode(ad);
+    ad.close();
+  }
+
+  receive(p) {
+    if (this.dec?.state !== 'configured') return;
+    try { this.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: p.ts, data: p.data })); } catch { /* skip */ }
+  }
+
+  lost() {
+    this.st.lost++;
+  }
+
+  play(ad) {
+    const ac = this.session.ac;
+    if (!ac || ac.state !== 'running') { ad.close(); return; }
+    const buf = ac.createBuffer(1, ad.numberOfFrames, ad.sampleRate);
+    const tmp = new Float32Array(ad.numberOfFrames);
+    ad.copyTo(tmp, { planeIndex: 0, format: 'f32-planar' });
+    buf.copyToChannel(tmp, 0);
+    ad.close();
+    // Small jitter buffer; if playback ran dry (late or lost packets) that's an audible dropout.
+    let at = this.next;
+    if (at < ac.currentTime + 0.02) {
+      if (this.next) this.st.dropouts++;
+      at = ac.currentTime + 0.12;
+    } else if (at > ac.currentTime + 1) {
+      at = ac.currentTime + 0.12; // fell far behind after a stall: catch up
+    }
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.session.gain);
+    src.start(at);
+    this.next = at + buf.duration;
+  }
+
+  summary() {
+    const now = performance.now();
+    const from = Math.max(this.st.t0, now - WINDOW_MS);
+    while (this.st.sent.length && this.st.sent[0][0] < from) this.st.sent.shift();
+    const secs = Math.max(0.5, (now - from) / 1000);
+    return { kbps: (this.st.sent.reduce((n, x) => n + x[1], 0) * 8) / secs / 1000, lost: this.st.lost, dropouts: this.st.dropouts };
+  }
+
+  close() {
+    try { this.enc?.close(); } catch { /* */ }
+    try { this.dec?.close(); } catch { /* */ }
+  }
+}
+
+let soundtrack = null; // Float32Array, 48 kHz mono
+async function loadSoundtrack() {
+  const buf = await (await fetch(`./media/clip.ogg${V}`)).arrayBuffer();
+  const off = new OfflineAudioContext(1, SR * 11, SR); // decode straight to 48 kHz mono
+  const audio = await off.decodeAudioData(buf);
+  return audio.getChannelData(0).slice();
 }
 
 // Quality: PSNR between the original and the decoded frame on small thumbnails.
@@ -340,16 +447,23 @@ async function startSession() {
   const h = opts.res;
   const w = Math.round((h * 16) / 9 / 2) * 2;
   const src = $('v-src');
-  for (const c of [src, $('v-h264'), $('v-vp8')]) { c.width = w; c.height = h; }
+  for (const c of [src, $('v-vp8')]) { c.width = w; c.height = h; }
   const sg = src.getContext('2d');
   const s = { w, h, captured: new Map(), lanes: [], n: 0, timer: 0, statsTimer: 0 };
   session = s;
-  s.lanes = [
-    new Lane('H.264', 'avc1.42E01F', $('v-h264'), $('s-h264'), s),
-    new Lane('VP8', 'vp8', $('v-vp8'), $('s-vp8'), s),
-  ];
-  const ok = await Promise.all(s.lanes.map((l) => l.init()));
-  s.lanes = s.lanes.filter((_, i) => ok[i]);
+  // Started from a tap, so audio may play. Video and audio share one simulated connection.
+  s.ac = new (window.AudioContext || window.webkitAudioContext)();
+  s.gain = s.ac.createGain();
+  s.gain.gain.value = soundOn ? 1 : 0;
+  s.gain.connect(s.ac.destination);
+  s.link = new Link((p) => p.lane.receive(p), (p, why) => p.lane.lost(why));
+  if (!soundtrack) soundtrack = await loadSoundtrack().catch(() => null);
+  s.pcm = soundtrack;
+  s.lanes = [new Lane('VP8', 'vp8', $('v-vp8'), $('s-vp8'), s)];
+  s.audio = new AudioLane(s);
+  const [ok, audioOk] = await Promise.all([s.lanes[0].init(), s.audio.init()]);
+  if (!ok) s.lanes = [];
+  if (!audioOk || !s.pcm) s.audio = null;
   if (session !== s) return false;
 
   let next = performance.now();
@@ -364,6 +478,7 @@ async function startSession() {
     s.captured.set(ts, { at: t, thumb: s.n % 3 === 0 ? thumb(frame) : null });
     s.captured.delete(Math.round(((s.n - 90) * 1e6) / FPS));
     s.lanes.forEach((l) => l.encode(frame));
+    s.audio?.encode(s.n);
     frame.close();
     s.n++;
     drawCost = drawCost * 0.9 + (performance.now() - t) * 0.1;
@@ -379,10 +494,12 @@ async function startSession() {
       l.watchdog();
       const r = l.summary();
       const warn = r.encSkip > secs * 3 ? `\n⚠ this screen's CPU is skipping frames while encoding (${r.encSkip}); real phones encode in hardware` : '';
+      const a = s.audio?.summary();
+      const audioLine = a ? `\nOpus ${fmtKbps(a.kbps)} · dropouts ${a.dropouts} · lost ${a.lost}` : '\n✗ Opus audio not available here';
       l.statsEl.textContent =
-        `${r.fps.toFixed(0)} fps shown · ${fmtKbps(r.kbps)} sent\n` +
+        `${r.fps.toFixed(0)} fps shown · ${fmtKbps(r.kbps)} video\n` +
         `delay ${isNaN(r.lat) ? '–' : `${Math.round(r.lat)} ms`} · quality ${isNaN(r.q) ? '–' : `${r.q.toFixed(1)} dB`}\n` +
-        `freezes ${r.freezes} · lost ${r.lost} · queue drops ${r.qdrop}${l.kicks ? ` · recovered ${l.kicks}×` : ''}${warn}`;
+        `freezes ${r.freezes} · lost ${r.lost} · queue drops ${r.qdrop}${l.kicks ? ` · recovered ${l.kicks}×` : ''}${audioLine}${warn}`;
     }
   }, 500);
   $('start').textContent = '■ Stop';
@@ -395,6 +512,9 @@ function stopSession() {
   clearTimeout(session.timer);
   clearInterval(session.statsTimer);
   session.lanes.forEach((l) => l.close());
+  session.audio?.close();
+  session.link.close();
+  session.ac.close().catch(() => {});
   session = null;
   $('start').textContent = '▶ Start';
   $('start').className = 'primary';
@@ -415,7 +535,7 @@ let sweeping = false;
 
 function cls(kind, v) {
   if (isNaN(v)) return 'bad';
-  if (kind === 'fps') return v >= 25 ? 'good' : v >= 15 ? 'mid' : 'bad';
+  if (kind === 'fps') return v >= FPS - 2 ? 'good' : v >= FPS / 2 ? 'mid' : 'bad';
   if (kind === 'lat') return v <= 150 ? 'good' : v <= 400 ? 'mid' : 'bad';
   return v >= 32 ? 'good' : v >= 28 ? 'mid' : 'bad';
 }
@@ -433,20 +553,20 @@ $('sweep').addEventListener('click', async () => {
     onChange('mbps');
     await wait(2500); // settle: new bitrate, queues drain
     session?.lanes.forEach((l) => l.reset());
+    session?.audio?.reset();
     await wait(4500);
     if (!session) break;
     const row = document.createElement('tr');
     const cells = [`${mbps} Mbps · ${opts.delay} ms · ${opts.loss}%`];
-    const byName = Object.fromEntries(session.lanes.map((l) => [l.name, l.summary()]));
-    for (const name of ['H.264', 'VP8']) {
-      const r = byName[name];
-      if (!r) { cells.push(['–', 'bad'], ['–', 'bad'], ['–', 'bad']); continue; }
-      cells.push(
-        [`${r.fps.toFixed(0)}${r.freezes ? ` (${r.freezes}❄)` : ''}`, cls('fps', r.fps)],
-        [isNaN(r.lat) ? '–' : Math.round(r.lat), cls('lat', r.lat)],
-        [isNaN(r.q) ? '–' : r.q.toFixed(1), cls('q', r.q)],
-      );
-    }
+    const r = session.lanes[0]?.summary();
+    const a = session.audio?.summary();
+    if (!r) cells.push(['–', 'bad'], ['–', 'bad'], ['–', 'bad']);
+    else cells.push(
+      [`${r.fps.toFixed(0)}${r.freezes ? ` (${r.freezes}❄)` : ''}`, cls('fps', r.fps)],
+      [isNaN(r.lat) ? '–' : Math.round(r.lat), cls('lat', r.lat)],
+      [isNaN(r.q) ? '–' : r.q.toFixed(1), cls('q', r.q)],
+    );
+    cells.push(a ? [a.dropouts, a.dropouts === 0 ? 'good' : a.dropouts <= 3 ? 'mid' : 'bad'] : ['–', 'bad']);
     row.innerHTML = cells.map((c, i) => (i === 0 ? `<td>${c}</td>` : `<td class="${c[1]}">${c[0]}</td>`)).join('');
     body.appendChild(row);
   }
@@ -460,7 +580,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 $('speedtest').addEventListener('click', async () => {
   const out = $('speed-result');
   out.textContent = 'measuring…';
-  const files = ['media/clip.h264', 'media/clip.ivf'];
+  const files = ['media/clip.ivf', 'media/clip.ogg'];
   let bytes = 0;
   let pings = [];
   const t0 = performance.now();
