@@ -58,7 +58,7 @@
 <body>
   <header>
     <h1>Streaming lab</h1>
-    <p>Live VP8 video + Opus audio through a simulated connection, the way QR Cast streams from the phone. Pick a speed, or run the sweep and send Claude a photo of the results table.</p>
+    <p>VP8 video + Opus audio through a simulated connection, the way QR Cast streams from the phone. This screen only receives and decodes, like in real use. Pick a speed, or run the sweep and send Claude a photo of the results table.</p>
     <a href="./av.html">Audio/video tests →</a>
     <a href="../">Back to QR Cast</a>
     <div class="meta" id="meta"></div>
@@ -68,8 +68,7 @@
     <div class="group" id="g-speed"><span>Connection</span></div>
     <div class="group" id="g-delay"><span>Delay</span></div>
     <div class="group" id="g-loss"><span>Loss</span></div>
-    <div class="group" id="g-res"><span>Size</span></div>
-    <div class="group"><button type="button" id="adapt" class="on">Adapt bitrate: on</button><button type="button" id="sound" class="on">Sound: on</button></div>
+    <div class="group"><button type="button" id="adapt" class="on">Adapt quality: on</button><button type="button" id="sound" class="on">Sound: on</button></div>
     <div class="group">
       <button type="button" class="primary" id="start">▶ Start</button>
       <button type="button" id="sweep">Run sweep (≈45 s)</button>

@@ -1,6 +1,7 @@
 /**
  * Shared test clip: 10 s of Big Buck Bunny (640x360, 24 fps), the standard open test movie.
- * clip.ivf (VP8) and clip.ogg (Opus) feed the streaming lab; the other formats are for the A/V tests.
+ * vp8-<kbps>.ivf (VP8 at several bitrates, keyframes every 48 frames) and clip.ogg (Opus) feed the
+ * streaming lab; the other formats are for the A/V tests.
  * Raw H.264 (Annex B) and IVF (VP8) so pages can decode it with WebCodecs, without <video>.
  */
 export const CLIP_FPS = 24;
@@ -59,7 +60,7 @@ export function parseIvf(buf) {
  * as a live source. Keeps a few decoded frames ready; returns null until the first one is ready.
  */
 export class ClipSource {
-  static async load(url = new URL(`./media/clip.ivf${new URL(import.meta.url).search}`, import.meta.url)) {
+  static async load(url = new URL(`./media/vp8-900.ivf${new URL(import.meta.url).search}`, import.meta.url)) {
     const frames = parseIvf(await (await fetch(url)).arrayBuffer());
     const src = new ClipSource(frames);
     await src.ready;

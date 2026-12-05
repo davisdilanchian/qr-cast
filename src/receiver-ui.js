@@ -1194,6 +1194,13 @@ export function mountReceiver(root, { showToast }) {
     resetHudTimeout();
   });
 
+  // Browsers keep new audio muted until the page is tapped: any tap or key press turns it on.
+  const resumeOnGesture = () => {
+    if (avRx && !isMuted) avRx.resumeAudio()?.then?.(() => elUnmutePrompt.classList.add('hidden'));
+  };
+  document.addEventListener('pointerdown', resumeOnGesture, true);
+  document.addEventListener('keydown', resumeOnGesture, true);
+
   elUnmutePrompt.addEventListener('click', () => {
     setMuteState(false);
     avRx?.resumeAudio();
@@ -1293,6 +1300,8 @@ export function mountReceiver(root, { showToast }) {
   startFreshSession();
 
   return () => {
+    document.removeEventListener('pointerdown', resumeOnGesture, true);
+    document.removeEventListener('keydown', resumeOnGesture, true);
     window.removeEventListener('resize', onResize);
     document.removeEventListener('visibilitychange', onVisibility);
     clearTimeout(hudTimer);

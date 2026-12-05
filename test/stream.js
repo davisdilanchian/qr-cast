@@ -1,15 +1,22 @@
 /**
- * Streaming lab: Big Buck Bunny is encoded live with WebCodecs as VP8 video + Opus audio (what
- * QR Cast sends from the phone), pushed through a simulated connection (bandwidth, delay, loss,
- * queueing) that both share, then decoded onto a canvas and played through Web Audio.
+ * Streaming lab: Big Buck Bunny as VP8 video + Opus audio (what QR Cast sends from the phone),
+ * pushed through a simulated connection (bandwidth, delay, loss, queueing) that both share, then
+ * decoded onto a canvas and played through Web Audio.
+ *
+ * Nothing is encoded on this screen: the phone does that in real use, and a car or TV CPU can't
+ * encode live without stuttering. The clip is pre-encoded at several VP8 bitrates with keyframes
+ * at the same frames, so the sender can switch level at any keyframe, like an adaptive stream.
  */
 const V = new URL(import.meta.url).search; // ?v=<version>, passed on to everything loaded below
 const { APP_VERSION } = await import(`../src/version.js${V}`);
 document.querySelector('h1').textContent += ` · v${APP_VERSION}`;
-const { ClipSource, CLIP_FPS, CLIP_CREDIT } = await import(`./clip.js${V}`);
+const { parseIvf, CLIP_FPS, CLIP_CREDIT } = await import(`./clip.js${V}`);
 
 const FPS = CLIP_FPS;
-const GOP = FPS * 4; // periodic keyframe every 4 s; loss also triggers one on demand
+const W = 640;
+const H = 360;
+const TIERS = [150, 250, 500, 900, 1600]; // kbps; media/vp8-<kbps>.ivf, keyframes every 48 frames
+const REF_TIER = 1600; // the "original" panel and the quality reference
 const THUMB_W = 320;
 const THUMB_H = 180;
 const WINDOW_MS = 3000;
@@ -17,7 +24,7 @@ const $ = (id) => document.getElementById(id);
 
 document.getElementById('meta').textContent = `QR Cast v${APP_VERSION} · ${CLIP_CREDIT} · ${navigator.userAgent}`;
 
-const opts = { mbps: 2, delay: 80, loss: 0, res: 360, adapt: true };
+const opts = { mbps: 2, delay: 80, loss: 0, adapt: true };
 
 // ---------- controls ----------
 function segmented(groupId, key, values, label) {
@@ -26,7 +33,7 @@ function segmented(groupId, key, values, label) {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = label(v);
-    b.addEventListener('click', () => { set(v); onChange(key); });
+    b.addEventListener('click', () => set(v));
     g.appendChild(b);
     return [v, b];
   });
@@ -40,12 +47,10 @@ function segmented(groupId, key, values, label) {
 const setSpeed = segmented('g-speed', 'mbps', [0.3, 0.6, 1, 2, 4, 8, Infinity], (v) => (v === Infinity ? 'Unlimited' : `${v} Mbps`));
 segmented('g-delay', 'delay', [20, 80, 200], (v) => `${v} ms`);
 segmented('g-loss', 'loss', [0, 1, 3], (v) => `${v}%`);
-segmented('g-res', 'res', [360, 540, 720], (v) => `${v}p`);
 $('adapt').addEventListener('click', () => {
   opts.adapt = !opts.adapt;
   $('adapt').classList.toggle('on', opts.adapt);
-  $('adapt').textContent = `Adapt bitrate: ${opts.adapt ? 'on' : 'off (fixed 3 Mbps)'}`;
-  onChange('adapt');
+  $('adapt').textContent = `Adapt quality: ${opts.adapt ? 'on' : `off (${REF_TIER} kbps)`}`;
 });
 
 let soundOn = true;
@@ -53,30 +58,81 @@ $('sound').addEventListener('click', () => {
   soundOn = !soundOn;
   $('sound').classList.toggle('on', soundOn);
   $('sound').textContent = `Sound: ${soundOn ? 'on' : 'off'}`;
-  if (session) session.gain.gain.value = soundOn ? 1 : 0;
+  if (labAudio) labAudio.gain.gain.value = soundOn ? 1 : 0;
 });
 
-function onChange(key) {
-  if (!session) return;
-  if (key === 'res') { restart(); return; }
-  session.lanes.forEach((l) => l.retarget());
+// One AudioContext, created inside the first tap (browsers keep audio muted otherwise).
+let labAudio = null;
+function audioFromTap() {
+  if (!labAudio) {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const gain = ac.createGain();
+    gain.connect(ac.destination);
+    labAudio = { ac, gain };
+  }
+  labAudio.gain.gain.value = soundOn ? 1 : 0;
+  if (labAudio.ac.state === 'suspended') labAudio.ac.resume().catch(() => {});
+  return labAudio;
 }
 
-// ---------- phone-screen-like source ----------
-const WORDS = 'mirror stream canvas decode frame relay network screen phone display latency bitrate quality smooth sharp text scroll motion'.split(' ');
-let clip = null; // ClipSource, loaded once and reused across sessions
+// ---------- media ----------
+let media = null; // { tiers: { kbps: frames[] }, opus: { head, packets: [{ data, start, dur }] } }
+async function loadMedia(status) {
+  if (media) return media;
+  const tiers = {};
+  for (const k of TIERS) {
+    status(`loading clip (${k} kbps)…`);
+    tiers[k] = parseIvf(await (await fetch(`./media/vp8-${k}.ivf${V}`)).arrayBuffer());
+  }
+  status('loading soundtrack…');
+  const opus = parseOggOpus(await (await fetch(`./media/clip.ogg${V}`)).arrayBuffer());
+  media = { tiers, opus };
+  return media;
+}
 
-function drawSource(g, w, h, n) {
-  const f = clip.next();
-  if (f) g.drawImage(f, 0, 0, w, h);
-  // Clock with milliseconds (compare panels to see delay)
-  const s = h / 540;
-  g.fillStyle = '#000000b0';
-  g.fillRect(0, 0, 330 * s, 44 * s);
-  g.fillStyle = '#fff';
-  g.font = `bold ${24 * s}px ui-monospace, Menlo, monospace`;
-  const ms = Math.floor(performance.now()) % 100000;
-  g.fillText(`${(ms / 1000).toFixed(3)} s  #${n}`, 12 * s, 31 * s);
+/** Splits an Ogg Opus file into Opus packets with their start time and duration (seconds). */
+function parseOggOpus(buf) {
+  const b = new Uint8Array(buf);
+  const packets = [];
+  let cur = [];
+  for (let o = 0; o + 27 <= b.length;) {
+    if (b[o] !== 0x4f || b[o + 1] !== 0x67 || b[o + 2] !== 0x67 || b[o + 3] !== 0x53) break; // "OggS"
+    const nseg = b[o + 26];
+    let p = o + 27 + nseg;
+    for (let i = 0; i < nseg; i++) {
+      const len = b[o + 27 + i];
+      cur.push(b.subarray(p, p + len));
+      p += len;
+      if (len < 255) {
+        const size = cur.reduce((n, x) => n + x.length, 0);
+        const pkt = new Uint8Array(size);
+        let q = 0;
+        for (const x of cur) { pkt.set(x, q); q += x.length; }
+        packets.push(pkt);
+        cur = [];
+      }
+    }
+    o = p;
+  }
+  const head = packets[0]; // OpusHead; packets[1] is OpusTags
+  const channels = head ? head[9] : 2;
+  let t = 0;
+  const out = [];
+  for (const data of packets.slice(2)) {
+    const dur = opusDuration(data);
+    out.push({ data, start: t, dur });
+    t += dur;
+  }
+  return { head, channels, packets: out, length: t };
+}
+
+function opusDuration(pkt) {
+  const toc = pkt[0];
+  const config = toc >> 3;
+  const size = config < 12 ? [10, 20, 40, 60][config & 3] : config < 16 ? [10, 20][config & 1] : [2.5, 5, 10, 20][config & 3];
+  const c = toc & 3;
+  const frames = c === 0 ? 1 : c === 3 ? pkt[1] & 0x3f : 2;
+  return (size * frames) / 1000;
 }
 
 // ---------- simulated connection ----------
@@ -126,99 +182,76 @@ class Link {
   close() { clearTimeout(this.timer); this.fifo = []; }
 }
 
-// ---------- one codec lane: encoder -> link -> decoder -> canvas ----------
-class Lane {
-  constructor(name, codec, canvas, statsEl, session) {
-    Object.assign(this, { name, codec, canvas, statsEl, session });
-    this.g = canvas.getContext('2d');
-    this.forceKey = true;
-    this.waitKey = true; // nothing decodes until the first keyframe
-    this.encN = 0;
+// ---------- VP8 video lane: pre-encoded frames -> link -> decoder -> canvas ----------
+const GOP = 48; // keyframe spacing in every tier file
+const tsOf = (n) => Math.round((n * 1e6) / FPS);
+
+class VideoLane {
+  constructor(session) {
+    this.session = session;
+    this.link = session.link;
+    this.canvas = $('v-vp8');
+    this.g = this.canvas.getContext('2d');
+    this.tier = null;
+    this.skipToKey = false; // congestion: hold off until the next keyframe
+    this.waitKey = true; // receiver: nothing decodes until a keyframe
     this.lastKick = 0;
     this.reset();
-    this.link = session.link;
   }
 
   reset() {
-    // Event logs with timestamps; summary() looks at the last WINDOW_MS so numbers follow changes quickly.
-    this.st = { t0: performance.now(), shows: [], sends: [], lat: [], q: [], freezes: 0, lost: 0, qdrop: 0, encSkip: 0, lastShow: 0 };
+    this.st = { t0: performance.now(), shows: [], sends: [], lat: [], q: [], freezes: 0, lost: 0, qdrop: 0, skipped: 0, lastShow: 0 };
   }
 
-  targetBps() {
-    if (!opts.adapt) return 3_000_000;
-    if (opts.mbps === Infinity) return 8_000_000;
-    return Math.max(150_000, opts.mbps * 1_000_000 * 0.8);
+  /** Highest level that fits ~80% of the connection after audio (like a real adaptive sender). */
+  wantTier() {
+    if (!opts.adapt || opts.mbps === Infinity) return REF_TIER;
+    const budget = opts.mbps * 1000 * 0.8 - 80;
+    return [...TIERS].reverse().find((k) => k <= budget) ?? TIERS[0];
   }
 
   async init() {
-    const { w, h } = this.session;
-    let cfg = this.encCfg();
-    // Constant bitrate keeps the encoder near the target (variable mode overshoots badly on motion).
-    this.cbr = (await VideoEncoder.isConfigSupported({ ...cfg, bitrateMode: 'constant' }).catch(() => ({}))).supported === true;
-    cfg = this.encCfg();
-    const [es, ds] = await Promise.all([
-      VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false })),
-      VideoDecoder.isConfigSupported({ codec: this.codec, codedWidth: w, codedHeight: h }).catch(() => ({ supported: false })),
-    ]);
-    if (!es.supported || !ds.supported) {
-      this.statsEl.textContent = `✗ ${this.name} ${es.supported ? 'decoder' : 'encoder'} not supported here`;
+    const ok = await VideoDecoder.isConfigSupported({ codec: 'vp8', codedWidth: W, codedHeight: H }).catch(() => null);
+    if (!ok?.supported) {
+      $('s-vp8').textContent = '✗ VP8 decoding not supported here';
       return false;
     }
-    this.dec = new VideoDecoder({ output: (f) => this.show(f), error: (e) => { this.statsEl.textContent = `decode error: ${e.message}`; } });
-    this.dec.configure({ codec: this.codec, codedWidth: w, codedHeight: h, optimizeForLatency: true });
-    this.enc = new VideoEncoder({ output: (c) => this.sendChunk(c), error: (e) => { this.statsEl.textContent = `encode error: ${e.message}`; } });
-    this.enc.configure(cfg);
-    this.bps = cfg.bitrate;
+    this.makeDecoder();
     return true;
   }
 
-  encCfg() {
-    const { w, h } = this.session;
-    const cfg = { codec: this.codec, width: w, height: h, bitrate: this.targetBps(), framerate: FPS, latencyMode: 'realtime' };
-    if (this.codec.startsWith('avc1')) cfg.avc = { format: 'annexb' };
-    if (this.cbr) cfg.bitrateMode = 'constant';
-    return cfg;
+  makeDecoder() {
+    try { this.dec?.close(); } catch { /* */ }
+    this.dec = new VideoDecoder({ output: (f) => this.show(f), error: () => { this.waitKey = true; } });
+    this.dec.configure({ codec: 'vp8', optimizeForLatency: true });
+    this.waitKey = true;
   }
 
-  retarget() {
-    if (!this.enc || this.enc.state !== 'configured') return;
-    const b = this.targetBps();
-    if (b === this.bps) return;
-    this.bps = b;
-    try { this.enc.configure(this.encCfg()); this.forceKey = true; } catch { /* keep old */ }
-  }
-
-  encode(frame) {
-    if (!this.enc || this.enc.state !== 'configured') return;
-    if (this.enc.encodeQueueSize > 2) { this.st.encSkip++; return; } // CPU can't keep up
-    // Congestion control: like a real sender, skip frames while the connection is backed up.
-    if (opts.adapt && this.link.queueDelay() > 120) { this.st.paced = (this.st.paced || 0) + 1; return; }
-    const key = this.forceKey || this.encN % GOP === 0;
-    this.forceKey = false;
-    this.enc.encode(frame, { keyFrame: key });
-    this.encN++;
-  }
-
-  sendChunk(chunk) {
-    const data = new Uint8Array(chunk.byteLength);
-    chunk.copyTo(data);
-    this.st.sends.push([performance.now(), data.byteLength]);
-    this.link.send({ lane: this, data, type: chunk.type, ts: chunk.timestamp });
+  send(n, k) {
+    const atKey = k % GOP === 0;
+    if (atKey) {
+      this.tier = this.wantTier();
+      if (this.skipToKey && this.link.queueDelay() < 150) this.skipToKey = false;
+    }
+    if (this.tier === null) return;
+    // Backed up: stop sending until the next keyframe rather than piling onto the queue.
+    if (opts.adapt && this.link.queueDelay() > 300) this.skipToKey = true;
+    if (this.skipToKey) { this.st.skipped++; return; }
+    const f = media.tiers[this.tier][k];
+    this.st.sends.push([performance.now(), f.data.byteLength]);
+    this.link.send({ lane: this, data: f.data, type: f.key ? 'key' : 'delta', ts: tsOf(n) });
   }
 
   receive(p) {
-    if (!this.dec || this.dec.state !== 'configured') return;
-    if (this.waitKey && p.type !== 'key') return; // can't decode until the next keyframe
+    if (this.dec?.state !== 'configured') return;
+    if (this.waitKey && p.type !== 'key') return;
     this.waitKey = false;
     try { this.dec.decode(new EncodedVideoChunk({ type: p.type, timestamp: p.ts, data: p.data })); } catch { this.waitKey = true; }
   }
 
   lost(why) {
     if (why === 'queue') this.st.qdrop++; else this.st.lost++;
-    if (!this.waitKey) {
-      this.waitKey = true;
-      setTimeout(() => { this.forceKey = true; }, opts.delay); // receiver asks for a keyframe (one round trip)
-    }
+    this.waitKey = true; // a missing frame breaks the chain until the next keyframe
   }
 
   show(frame) {
@@ -250,42 +283,38 @@ class Lane {
       kbps: (st.sends.reduce((n, x) => n + x[1], 0) * 8) / secs / 1000,
       lat: avg(st.lat),
       q: avg(st.q),
-      freezes: this.st.freezes,
-      lost: this.st.lost,
-      qdrop: this.st.qdrop,
-      encSkip: this.st.encSkip,
+      freezes: st.freezes,
+      lost: st.lost,
+      qdrop: st.qdrop,
+      skipped: st.skipped,
+      tier: this.tier,
     };
   }
 
-  /** Recovers a stalled lane: rebuild a dead decoder and ask for a fresh keyframe. */
+  /** Recovers a stalled lane (e.g. the decoder hit an error). */
   watchdog() {
     const now = performance.now();
-    const stalled = now - (this.st.lastShow || this.st.t0) > 2000 && now - this.lastKick > 2000;
-    if (!stalled || !this.dec) return;
+    if (now - (this.st.lastShow || this.st.t0) < 2000 || now - this.lastKick < 2000) return;
     this.lastKick = now;
     this.kicks = (this.kicks || 0) + 1;
-    if (this.dec.state === 'closed') {
-      const { w, h } = this.session;
-      this.dec = new VideoDecoder({ output: (f) => this.show(f), error: (e) => { this.statsEl.textContent = `decode error: ${e.message}`; } });
-      this.dec.configure({ codec: this.codec, codedWidth: w, codedHeight: h, optimizeForLatency: true });
-    }
+    if (this.dec?.state === 'closed') this.makeDecoder();
     this.waitKey = true;
-    this.forceKey = true;
   }
 
   close() {
-    try { this.enc?.close(); } catch { /* */ }
     try { this.dec?.close(); } catch { /* */ }
   }
 }
 
-// ---------- Opus audio lane: soundtrack -> encoder -> same link -> decoder -> Web Audio ----------
-const SR = 48000;
+// ---------- Opus audio lane: pre-encoded soundtrack -> same link -> decoder -> Web Audio ----------
 class AudioLane {
-  constructor(session) {
+  constructor(session, audio) {
     this.session = session;
-    this.name = 'Opus';
     this.link = session.link;
+    this.audio = audio;
+    this.idx = 0;
+    this.loopBase = 0; // session time (s) where the current pass of the soundtrack started
+    this.nextT = 0;
     this.next = 0;
     this.reset();
   }
@@ -295,34 +324,34 @@ class AudioLane {
   }
 
   async init() {
-    if (typeof AudioEncoder === 'undefined' || typeof AudioDecoder === 'undefined') return false;
-    const cfg = { codec: 'opus', sampleRate: SR, numberOfChannels: 1, bitrate: 64000 };
-    if (!(await AudioEncoder.isConfigSupported(cfg).catch(() => null))?.supported) return false;
-    this.enc = new AudioEncoder({
-      output: (c) => {
-        const data = new Uint8Array(c.byteLength);
-        c.copyTo(data);
-        this.st.sent.push([performance.now(), data.byteLength]);
-        this.link.send({ lane: this, data, type: 'key', ts: c.timestamp });
-      },
-      error: () => {},
-    });
-    this.enc.configure(cfg);
+    const o = media.opus;
+    if (typeof AudioDecoder === 'undefined' || !o.packets.length) return false;
+    this.cfg = { codec: 'opus', sampleRate: 48000, numberOfChannels: o.channels, description: o.head };
+    const ok = await AudioDecoder.isConfigSupported(this.cfg).catch(() => null);
+    if (!ok?.supported) return false;
     this.dec = new AudioDecoder({ output: (ad) => this.play(ad), error: () => {} });
-    this.dec.configure({ codec: 'opus', sampleRate: SR, numberOfChannels: 1 });
+    this.dec.configure(this.cfg);
     return true;
   }
 
-  /** Encode the slice of soundtrack that goes with video frame n (the clip loops). */
-  encode(n) {
-    const pcm = this.session.pcm;
-    if (!pcm || this.enc?.state !== 'configured') return;
-    const per = Math.round(SR / FPS);
-    const slice = new Float32Array(per);
-    for (let i = 0, k = (n * per) % pcm.length; i < per; i++, k = (k + 1) % pcm.length) slice[i] = pcm[k];
-    const ad = new AudioData({ format: 'f32', sampleRate: SR, numberOfFrames: per, numberOfChannels: 1, timestamp: Math.round((n * 1e6) / FPS), data: slice });
-    this.enc.encode(ad);
-    ad.close();
+  /** Send the soundtrack packets that belong before the end of video frame n (loops with the video). */
+  send(n) {
+    const o = media.opus;
+    const period = media.tiers[REF_TIER].length / FPS;
+    const until = (n + 1) / FPS;
+    while (this.nextT < until) {
+      const p = o.packets[this.idx];
+      if (!p || p.start >= period) { // end of the clip: start the soundtrack over with the video
+        this.idx = 0;
+        this.loopBase += period;
+        this.nextT = this.loopBase;
+        continue;
+      }
+      this.st.sent.push([performance.now(), p.data.byteLength]);
+      this.link.send({ lane: this, data: p.data, type: 'key', ts: Math.round(this.nextT * 1e6) });
+      this.nextT = this.loopBase + p.start + p.dur;
+      this.idx++;
+    }
   }
 
   receive(p) {
@@ -335,24 +364,27 @@ class AudioLane {
   }
 
   play(ad) {
-    const ac = this.session.ac;
-    if (!ac || ac.state !== 'running') { ad.close(); return; }
-    const buf = ac.createBuffer(1, ad.numberOfFrames, ad.sampleRate);
+    const ac = this.audio.ac;
+    if (ac.state !== 'running') { ad.close(); return; }
+    const ch = ad.numberOfChannels;
+    const buf = ac.createBuffer(ch, ad.numberOfFrames, ad.sampleRate);
     const tmp = new Float32Array(ad.numberOfFrames);
-    ad.copyTo(tmp, { planeIndex: 0, format: 'f32-planar' });
-    buf.copyToChannel(tmp, 0);
+    for (let c = 0; c < ch; c++) {
+      ad.copyTo(tmp, { planeIndex: c, format: 'f32-planar' });
+      buf.copyToChannel(tmp, c);
+    }
     ad.close();
     // Small jitter buffer; if playback ran dry (late or lost packets) that's an audible dropout.
     let at = this.next;
     if (at < ac.currentTime + 0.02) {
       if (this.next) this.st.dropouts++;
-      at = ac.currentTime + 0.12;
+      at = ac.currentTime + 0.15;
     } else if (at > ac.currentTime + 1) {
-      at = ac.currentTime + 0.12; // fell far behind after a stall: catch up
+      at = ac.currentTime + 0.15; // fell far behind after a stall: catch up
     }
     const src = ac.createBufferSource();
     src.buffer = buf;
-    src.connect(this.session.gain);
+    src.connect(this.audio.gain);
     src.start(at);
     this.next = at + buf.duration;
   }
@@ -366,18 +398,107 @@ class AudioLane {
   }
 
   close() {
-    try { this.enc?.close(); } catch { /* */ }
     try { this.dec?.close(); } catch { /* */ }
   }
 }
 
-let soundtrack = null; // Float32Array, 48 kHz mono
-async function loadSoundtrack() {
-  const buf = await (await fetch(`./media/clip.ogg${V}`)).arrayBuffer();
-  const off = new OfflineAudioContext(1, SR * 11, SR); // decode straight to 48 kHz mono
-  const audio = await off.decodeAudioData(buf);
-  return audio.getChannelData(0).slice();
+// ---------- session ----------
+let session = null;
+
+async function startSession() {
+  if (!('VideoDecoder' in window)) {
+    $('s-src').textContent = '✗ WebCodecs not available in this browser';
+    return false;
+  }
+  const audio = audioFromTap(); // must happen before the first await to count as the tap
+  const s = { captured: new Map(), n: 0, timer: 0, statsTimer: 0 };
+  session = s;
+  $('start').textContent = '■ Stop';
+  $('start').className = 'stop';
+  try {
+    await loadMedia((t) => { $('s-src').textContent = t; });
+  } catch (e) {
+    $('s-src').textContent = `✗ clip failed to load: ${e.message}`;
+    stopSession();
+    return false;
+  }
+  if (session !== s) return false;
+  const src = $('v-src');
+  for (const c of [src, $('v-vp8')]) { c.width = W; c.height = H; }
+  const sg = src.getContext('2d');
+  s.link = new Link((p) => p.lane.receive(p), (p, why) => p.lane.lost(why));
+  s.video = new VideoLane(s);
+  s.audio = new AudioLane(s, audio);
+  const [ok, audioOk] = await Promise.all([s.video.init(), s.audio.init()]);
+  if (!ok) { stopSession(); return false; }
+  if (!audioOk) s.audio = null;
+  if (session !== s) return false;
+
+  // The "original" panel: the top-quality file, decoded locally (also the quality reference).
+  s.srcDec = new VideoDecoder({
+    output: (f) => {
+      sg.drawImage(f, 0, 0, W, H);
+      const cap = s.captured.get(f.timestamp);
+      if (cap && cap.wantThumb) cap.thumb = thumb(f);
+      f.close();
+    },
+    error: () => {},
+  });
+  s.srcDec.configure({ codec: 'vp8', optimizeForLatency: true });
+  const ref = media.tiers[REF_TIER];
+
+  let next = performance.now();
+  const tick = () => {
+    if (session !== s) return;
+    const k = s.n % ref.length;
+    const ts = tsOf(s.n);
+    s.captured.set(ts, { at: performance.now(), wantThumb: s.n % 3 === 0 });
+    s.captured.delete(tsOf(s.n - 90));
+    if (s.srcDec.state === 'configured') {
+      s.srcDec.decode(new EncodedVideoChunk({ type: ref[k].key ? 'key' : 'delta', timestamp: ts, data: ref[k].data }));
+    }
+    s.video.send(s.n, k);
+    s.audio?.send(s.n);
+    s.n++;
+    next += 1000 / FPS;
+    s.timer = setTimeout(tick, Math.max(0, next - performance.now()));
+  };
+  tick();
+
+  s.statsTimer = setInterval(() => {
+    $('s-src').textContent =
+      `${W}×${H} · ${FPS} fps · VP8 ${REF_TIER} kbps + Opus\n` +
+      `connection: ${opts.mbps === Infinity ? 'unlimited' : `${opts.mbps} Mbps`} · ${opts.delay} ms · ${opts.loss}% loss`;
+    s.video.watchdog();
+    const r = s.video.summary();
+    const a = s.audio?.summary();
+    const audioLine = a ? `\nOpus ${fmtKbps(a.kbps)} · dropouts ${a.dropouts} · lost ${a.lost}` : '\n✗ Opus audio decoding not available here';
+    const blocked = labAudio?.ac.state === 'suspended' ? '\n🔇 tap Start again to allow sound' : '';
+    $('s-vp8').textContent =
+      `${r.fps.toFixed(0)} fps · ${r.tier ?? '–'} kbps level · ${fmtKbps(r.kbps)} sent\n` +
+      `delay ${isNaN(r.lat) ? '–' : `${Math.round(r.lat)} ms`} · quality ${isNaN(r.q) ? '–' : r.tier === REF_TIER ? '= original' : `${r.q.toFixed(1)} dB`}\n` +
+      `freezes ${r.freezes} · lost ${r.lost} · held back ${r.skipped}${s.video.kicks ? ` · recovered ${s.video.kicks}×` : ''}` +
+      audioLine + blocked;
+  }, 500);
+  return true;
 }
+
+function stopSession() {
+  if (!session) return;
+  clearTimeout(session.timer);
+  clearInterval(session.statsTimer);
+  session.video?.close();
+  session.audio?.close();
+  session.link?.close();
+  try { session.srcDec?.close(); } catch { /* */ }
+  session = null;
+  $('start').textContent = '▶ Start';
+  $('start').className = 'primary';
+}
+
+const fmtKbps = (k) => (k >= 1000 ? `${(k / 1000).toFixed(1)} Mbps` : `${Math.round(k)} kbps`);
+
+$('start').addEventListener('click', () => (session ? stopSession() : startSession()));
 
 // Quality: PSNR between the original and the decoded frame on small thumbnails.
 const qCanvas = document.createElement('canvas');
@@ -432,102 +553,6 @@ function solve4(Ain, bin) {
   return m.map((row, r) => row[4] / row[r]);
 }
 
-// ---------- session ----------
-let session = null;
-
-async function startSession() {
-  if (!('VideoEncoder' in window)) {
-    $('s-src').textContent = '✗ WebCodecs not available in this browser';
-    return false;
-  }
-  if (!clip) {
-    $('s-src').textContent = 'loading Big Buck Bunny…';
-    try { clip = await ClipSource.load(); } catch (e) { $('s-src').textContent = `✗ clip failed: ${e.message}`; return false; }
-  }
-  const h = opts.res;
-  const w = Math.round((h * 16) / 9 / 2) * 2;
-  const src = $('v-src');
-  for (const c of [src, $('v-vp8')]) { c.width = w; c.height = h; }
-  const sg = src.getContext('2d');
-  const s = { w, h, captured: new Map(), lanes: [], n: 0, timer: 0, statsTimer: 0 };
-  session = s;
-  // Started from a tap, so audio may play. Video and audio share one simulated connection.
-  s.ac = new (window.AudioContext || window.webkitAudioContext)();
-  s.gain = s.ac.createGain();
-  s.gain.gain.value = soundOn ? 1 : 0;
-  s.gain.connect(s.ac.destination);
-  s.link = new Link((p) => p.lane.receive(p), (p, why) => p.lane.lost(why));
-  if (!soundtrack) soundtrack = await loadSoundtrack().catch(() => null);
-  s.pcm = soundtrack;
-  s.lanes = [new Lane('VP8', 'vp8', $('v-vp8'), $('s-vp8'), s)];
-  s.audio = new AudioLane(s);
-  const [ok, audioOk] = await Promise.all([s.lanes[0].init(), s.audio.init()]);
-  if (!ok) s.lanes = [];
-  if (!audioOk || !s.pcm) s.audio = null;
-  if (session !== s) return false;
-
-  let next = performance.now();
-  let drawCost = 0;
-  const tick = () => {
-    if (session !== s) return;
-    const t = performance.now();
-    drawSource(sg, w, h, s.n);
-    const ts = Math.round((s.n * 1e6) / FPS);
-    const frame = new VideoFrame(src, { timestamp: ts });
-    // Reference thumbnail from the same VideoFrame path the decoded frames take (same scaler).
-    s.captured.set(ts, { at: t, thumb: s.n % 3 === 0 ? thumb(frame) : null });
-    s.captured.delete(Math.round(((s.n - 90) * 1e6) / FPS));
-    s.lanes.forEach((l) => l.encode(frame));
-    s.audio?.encode(s.n);
-    frame.close();
-    s.n++;
-    drawCost = drawCost * 0.9 + (performance.now() - t) * 0.1;
-    next += 1000 / FPS;
-    s.timer = setTimeout(tick, Math.max(0, next - performance.now()));
-  };
-  tick();
-
-  s.statsTimer = setInterval(() => {
-    const secs = (performance.now() - s.lanes[0]?.st.t0) / 1000 || 1;
-    $('s-src').textContent = `${w}×${h} · ${FPS} fps target\nconnection: ${opts.mbps === Infinity ? 'unlimited' : `${opts.mbps} Mbps`} · ${opts.delay} ms · ${opts.loss}% loss\nsource draw ${drawCost.toFixed(1)} ms/frame`;
-    for (const l of s.lanes) {
-      l.watchdog();
-      const r = l.summary();
-      const warn = r.encSkip > secs * 3 ? `\n⚠ this screen's CPU is skipping frames while encoding (${r.encSkip}); real phones encode in hardware` : '';
-      const a = s.audio?.summary();
-      const audioLine = a ? `\nOpus ${fmtKbps(a.kbps)} · dropouts ${a.dropouts} · lost ${a.lost}` : '\n✗ Opus audio not available here';
-      l.statsEl.textContent =
-        `${r.fps.toFixed(0)} fps shown · ${fmtKbps(r.kbps)} video\n` +
-        `delay ${isNaN(r.lat) ? '–' : `${Math.round(r.lat)} ms`} · quality ${isNaN(r.q) ? '–' : `${r.q.toFixed(1)} dB`}\n` +
-        `freezes ${r.freezes} · lost ${r.lost} · queue drops ${r.qdrop}${l.kicks ? ` · recovered ${l.kicks}×` : ''}${audioLine}${warn}`;
-    }
-  }, 500);
-  $('start').textContent = '■ Stop';
-  $('start').className = 'stop';
-  return true;
-}
-
-function stopSession() {
-  if (!session) return;
-  clearTimeout(session.timer);
-  clearInterval(session.statsTimer);
-  session.lanes.forEach((l) => l.close());
-  session.audio?.close();
-  session.link.close();
-  session.ac.close().catch(() => {});
-  session = null;
-  $('start').textContent = '▶ Start';
-  $('start').className = 'primary';
-}
-
-async function restart() {
-  stopSession();
-  await startSession();
-}
-
-const fmtKbps = (k) => (k >= 1000 ? `${(k / 1000).toFixed(1)} Mbps` : `${Math.round(k)} kbps`);
-
-$('start').addEventListener('click', () => (session ? stopSession() : startSession()));
 
 // ---------- sweep ----------
 const SWEEP = [0.3, 0.6, 1, 2, 4, 8];
@@ -550,21 +575,20 @@ $('sweep').addEventListener('click', async () => {
   for (const mbps of SWEEP) {
     if (!sweeping || !session) break;
     setSpeed(mbps);
-    onChange('mbps');
     await wait(2500); // settle: new bitrate, queues drain
-    session?.lanes.forEach((l) => l.reset());
+    session?.video?.reset();
     session?.audio?.reset();
     await wait(4500);
     if (!session) break;
     const row = document.createElement('tr');
     const cells = [`${mbps} Mbps · ${opts.delay} ms · ${opts.loss}%`];
-    const r = session.lanes[0]?.summary();
+    const r = session.video?.summary();
     const a = session.audio?.summary();
     if (!r) cells.push(['–', 'bad'], ['–', 'bad'], ['–', 'bad']);
     else cells.push(
       [`${r.fps.toFixed(0)}${r.freezes ? ` (${r.freezes}❄)` : ''}`, cls('fps', r.fps)],
       [isNaN(r.lat) ? '–' : Math.round(r.lat), cls('lat', r.lat)],
-      [isNaN(r.q) ? '–' : r.q.toFixed(1), cls('q', r.q)],
+      [isNaN(r.q) ? '–' : r.tier === REF_TIER ? '= original' : r.q.toFixed(1), cls('q', r.q)],
     );
     cells.push(a ? [a.dropouts, a.dropouts === 0 ? 'good' : a.dropouts <= 3 ? 'mid' : 'bad'] : ['–', 'bad']);
     row.innerHTML = cells.map((c, i) => (i === 0 ? `<td>${c}</td>` : `<td class="${c[1]}">${c[0]}</td>`)).join('');
@@ -580,7 +604,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 $('speedtest').addEventListener('click', async () => {
   const out = $('speed-result');
   out.textContent = 'measuring…';
-  const files = ['media/clip.ivf', 'media/clip.ogg'];
+  const files = ['media/vp8-1600.ivf', 'media/vp8-900.ivf'];
   let bytes = 0;
   let pings = [];
   const t0 = performance.now();

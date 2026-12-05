@@ -452,7 +452,7 @@ section('Video with sound (decoded by the page, drawn on a canvas)');
 playable(makeTile(1, 'H.264 + AAC player', 'WebCodecs H.264 → canvas, AAC via Web Audio. Big Buck Bunny, 10 s.', { wide: true }),
   playerTest({ video: 'clip.h264', parse: parseAnnexB, codec: 'avc1.42E01E', audio: 'clip.m4a' }));
 playable(makeTile(2, 'VP8 + Opus player', 'WebCodecs VP8 → canvas, Opus via Web Audio. Big Buck Bunny, 10 s.', { wide: true }),
-  playerTest({ video: 'clip.ivf', parse: parseIvf, codec: 'vp8', audio: 'clip.ogg' }));
+  playerTest({ video: 'vp8-900.ivf', parse: parseIvf, codec: 'vp8', audio: 'clip.ogg' }));
 
 section('Sound only (3 seconds each)');
 playable(makeTile(3, 'Web Audio tone', 'Generated tone, no files'), toneTest, 3);
