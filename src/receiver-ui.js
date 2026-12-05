@@ -97,6 +97,9 @@ export function mountReceiver(root, { showToast }) {
               <button type="button" class="btn btn-ghost" id="btn-open-local-tab" title="Open the phone controller in a new tab on this device to test locally">
                 Test in New Tab
               </button>
+              <a class="btn btn-ghost" href="./test/" title="Grid of playback tests: which kinds of video work on this screen">
+                Media test
+              </a>
             </div>
             <div class="privacy-footnote">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22c58b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
