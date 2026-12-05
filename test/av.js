@@ -4,6 +4,7 @@
  * Each tile is numbered so results can be reported back by number.
  */
 import { APP_VERSION } from '../src/version.js';
+import { parseAnnexB, parseIvf, CLIP_FPS, CLIP_CREDIT } from './clip.js';
 
 const grid = document.getElementById('grid');
 const summary = document.getElementById('summary');
@@ -13,7 +14,7 @@ let stopCurrent = null; // stops whatever tile is playing
 let ctx = null; // one shared AudioContext, created on the first tap
 
 document.getElementById('meta').textContent =
-  `QR Cast v${APP_VERSION} · ${navigator.userAgent} · screen ${screen.width}×${screen.height} @${devicePixelRatio}x`;
+  `QR Cast v${APP_VERSION} · ${CLIP_CREDIT} · screen ${screen.width}×${screen.height} @${devicePixelRatio}x · ${navigator.userAgent}`;
 document.getElementById('back').addEventListener('click', () => { location.href = '../'; });
 document.getElementById('restart').addEventListener('click', () => location.reload());
 
@@ -158,57 +159,9 @@ function meter(tile) {
   return { analyser, peak: () => peak, stop: () => cancelAnimationFrame(raf) };
 }
 
-// ---------- containers: raw H.264 (Annex B) and IVF (VP8) ----------
-
-/** Splits an Annex B H.264 stream into access units (one per frame) using AUD NAL units. */
-function parseAnnexB(buf) {
-  const b = new Uint8Array(buf);
-  const starts = [];
-  for (let i = 0; i + 3 < b.length; i++) {
-    if (b[i] === 0 && b[i + 1] === 0 && (b[i + 2] === 1 || (b[i + 2] === 0 && b[i + 3] === 1))) {
-      const sc = b[i + 2] === 1 ? 3 : 4;
-      starts.push({ at: i, data: i + sc });
-      i += sc - 1;
-    }
-  }
-  const frames = [];
-  let cur = null;
-  starts.forEach((s, k) => {
-    const end = k + 1 < starts.length ? starts[k + 1].at : b.length;
-    const type = b[s.data] & 0x1f;
-    if (type === 9 || !cur) {
-      if (cur && cur.parts.length) frames.push(cur);
-      cur = { parts: [], key: false };
-    }
-    if (type === 5) cur.key = true;
-    cur.parts.push(b.subarray(s.at, end));
-  });
-  if (cur && cur.parts.length) frames.push(cur);
-  return frames.map((f) => {
-    const len = f.parts.reduce((n, p) => n + p.length, 0);
-    const data = new Uint8Array(len);
-    let o = 0;
-    for (const p of f.parts) { data.set(p, o); o += p.length; }
-    return { data, key: f.key };
-  });
-}
-
-function parseIvf(buf) {
-  const v = new DataView(buf);
-  const headerLen = v.getUint16(6, true);
-  const frames = [];
-  for (let o = headerLen; o + 12 <= buf.byteLength;) {
-    const size = v.getUint32(o, true);
-    const data = new Uint8Array(buf, o + 12, size);
-    frames.push({ data, key: (data[0] & 1) === 0 });
-    o += 12 + size;
-  }
-  return frames;
-}
-
 // ---------- video player: WebCodecs -> canvas, Web Audio clock ----------
 
-function playerTest({ video, parse, codec, audio, fps = 30 }) {
+function playerTest({ video, parse, codec, audio, fps = CLIP_FPS }) {
   return async (tile) => {
     if (!('VideoDecoder' in window)) throw new Error('WebCodecs not available');
     const sup = await VideoDecoder.isConfigSupported({ codec, codedWidth: 640, codedHeight: 360 });
@@ -288,7 +241,7 @@ function playerTest({ video, parse, codec, audio, fps = 30 }) {
       if (finished) return;
       finished = true;
       const fpsOut = Math.round(drawn / duration);
-      if (drawn > fps * 2 && buffer) tile.ok(`video ${fpsOut} fps + sound. Hear a beep on each white flash?`);
+      if (drawn > fps * 2 && buffer) tile.ok(`video ${fpsOut} fps + sound. Sound in sync with the picture?`);
       else if (drawn > fps * 2) tile.fail(`video ${fpsOut} fps OK, but no sound: ${audioErr || 'audio blocked'}`);
       else tile.fail(`only ${drawn} frames drawn${buffer ? '' : `; audio: ${audioErr}`}`);
       tile.btn.click();
@@ -331,7 +284,7 @@ function fileAudioTest(name) {
     src.buffer = buffer;
     src.connect(m.analyser).connect(ac.destination);
     src.start();
-    tile.ok(`decoded ${buffer.duration.toFixed(1)} s, playing. Hear beeps?`);
+    tile.ok(`decoded ${buffer.duration.toFixed(1)} s, playing. Hear it?`);
     return () => { try { src.stop(); } catch { /* */ } m.stop(); };
   };
 }
@@ -344,7 +297,7 @@ function audioElementTest(tile) {
   const poll = setInterval(() => {
     if (a.currentTime !== last && a.currentTime > 0) moving++;
     last = a.currentTime;
-    if (moving > 2) tile.ok(`playing (${a.currentTime.toFixed(1)} s). Hear beeps?`);
+    if (moving > 2) tile.ok(`playing (${a.currentTime.toFixed(1)} s). Hear it?`);
   }, 400);
   a.addEventListener('error', () => tile.fail(`error ${a.error?.code ?? ''} ${a.error?.message || ''}`));
   return a.play().then(() => () => { clearInterval(poll); a.pause(); }, (err) => {
@@ -402,7 +355,7 @@ async function webCodecsAudioTest(tile) {
       n++;
     }
   }, 40);
-  setTimeout(() => (decoded > 20 ? tile.ok(`Opus decoded live (${decoded} packets). Hear beeps?`) : tile.fail(`only ${decoded} packets decoded`)), 2000);
+  setTimeout(() => (decoded > 20 ? tile.ok(`Opus decoded live (${decoded} packets). Hear it?`) : tile.fail(`only ${decoded} packets decoded`)), 2000);
   return () => { clearInterval(t); m.stop(); try { enc.close(); dec.close(); } catch { /* */ } };
 }
 
@@ -446,7 +399,7 @@ async function pcmDataChannelTest(tile) {
     }, 40);
   };
   await lb.connect();
-  setTimeout(() => (got > 20 ? tile.ok(`PCM streaming (${got} chunks). Hear beeps?`) : tile.fail(`only ${got} chunks arrived`)), 2500);
+  setTimeout(() => (got > 20 ? tile.ok(`PCM streaming (${got} chunks). Hear it?`) : tile.fail(`only ${got} chunks arrived`)), 2500);
   return () => { clearInterval(timer); m.stop(); lb.close(); };
 }
 
@@ -482,9 +435,9 @@ function webRtcAudioTest(viaWebAudio) {
     await lb.connect();
     setTimeout(() => {
       if (viaWebAudio) {
-        m.peak() > 0.02 ? tile.ok('audio arriving into Web Audio. Hear beeps?') : tile.fail('no audio level arrived');
+        m.peak() > 0.02 ? tile.ok('audio arriving into Web Audio. Hear it?') : tile.fail('no audio level arrived');
       } else {
-        el.currentTime > 0.5 ? tile.ok(`<audio> playing ${el.currentTime.toFixed(1)} s. Hear beeps?`) : tile.fail('<audio> element did not play');
+        el.currentTime > 0.5 ? tile.ok(`<audio> playing ${el.currentTime.toFixed(1)} s. Hear it?`) : tile.fail('<audio> element did not play');
       }
     }, 2500);
     return () => { osc.stop(); m.stop(); el.pause(); lb.close(); };
@@ -494,9 +447,9 @@ function webRtcAudioTest(viaWebAudio) {
 // ---------- grid ----------
 
 section('Video with sound (decoded by the page, drawn on a canvas)');
-playable(makeTile(1, 'H.264 + AAC player', 'WebCodecs H.264 → canvas, AAC via Web Audio. 8 s clip.', { wide: true }),
+playable(makeTile(1, 'H.264 + AAC player', 'WebCodecs H.264 → canvas, AAC via Web Audio. Big Buck Bunny, 10 s.', { wide: true }),
   playerTest({ video: 'clip.h264', parse: parseAnnexB, codec: 'avc1.42E01E', audio: 'clip.m4a' }));
-playable(makeTile(2, 'VP8 + Opus player', 'WebCodecs VP8 → canvas, Opus via Web Audio. 8 s clip.', { wide: true }),
+playable(makeTile(2, 'VP8 + Opus player', 'WebCodecs VP8 → canvas, Opus via Web Audio. Big Buck Bunny, 10 s.', { wide: true }),
   playerTest({ video: 'clip.ivf', parse: parseIvf, codec: 'vp8', audio: 'clip.ogg' }));
 
 section('Sound only (3 seconds each)');

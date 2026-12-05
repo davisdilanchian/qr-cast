@@ -4,17 +4,18 @@
  * drawn on canvases. This mirrors the planned car path: phone encodes, display decodes to canvas.
  */
 import { APP_VERSION } from '../src/version.js';
+import { ClipSource, CLIP_FPS, CLIP_CREDIT } from './clip.js';
 
-const FPS = 30;
+const FPS = CLIP_FPS;
 const GOP = FPS * 4; // periodic keyframe every 4 s; loss also triggers one on demand
 const THUMB_W = 320;
 const THUMB_H = 180;
 const WINDOW_MS = 3000;
 const $ = (id) => document.getElementById(id);
 
-document.getElementById('meta').textContent = `QR Cast v${APP_VERSION} · ${navigator.userAgent}`;
+document.getElementById('meta').textContent = `QR Cast v${APP_VERSION} · ${CLIP_CREDIT} · ${navigator.userAgent}`;
 
-const opts = { mbps: 2, delay: 80, loss: 0, res: 540, adapt: true };
+const opts = { mbps: 2, delay: 80, loss: 0, res: 360, adapt: true };
 
 // ---------- controls ----------
 function segmented(groupId, key, values, label) {
@@ -53,65 +54,19 @@ function onChange(key) {
 
 // ---------- phone-screen-like source ----------
 const WORDS = 'mirror stream canvas decode frame relay network screen phone display latency bitrate quality smooth sharp text scroll motion'.split(' ');
-const lines = Array.from({ length: 60 }, (_, i) => {
-  let s = '';
-  for (let k = 0; k < 6 + (i % 5); k++) s += WORDS[(i * 7 + k * 3) % WORDS.length] + ' ';
-  return s.trim();
-});
+let clip = null; // ClipSource, loaded once and reused across sessions
 
 function drawSource(g, w, h, n) {
-  const t = n / FPS;
-  g.fillStyle = '#0f1115';
-  g.fillRect(0, 0, w, h);
+  const f = clip.next();
+  if (f) g.drawImage(f, 0, 0, w, h);
+  // Clock with milliseconds (compare panels to see delay)
   const s = h / 540;
-  // Left half: scrolling feed of text cards (tests sharpness)
-  const colW = w * 0.48;
-  const scroll = (t * 70 * s) % (lines.length * 46 * s);
-  g.save();
-  g.beginPath();
-  g.rect(0, 50 * s, colW, h - 50 * s);
-  g.clip();
-  for (let i = 0; i < lines.length + 14; i++) {
-    const y = 60 * s + i * 46 * s - scroll;
-    if (y < 20 * s || y > h) continue;
-    g.fillStyle = i % 2 ? '#1b1e25' : '#20242c';
-    g.fillRect(14 * s, y, colW - 28 * s, 38 * s);
-    g.fillStyle = `hsl(${(i * 37) % 360} 70% 60%)`;
-    g.fillRect(22 * s, y + 9 * s, 20 * s, 20 * s);
-    g.fillStyle = '#e4e4e7';
-    g.font = `${15 * s}px system-ui, sans-serif`;
-    g.fillText(lines[i % lines.length], 52 * s, y + 24 * s);
-  }
-  g.restore();
-  // Right half: motion (gradients, moving shapes, rotating bar) like video playback or a game
-  const x0 = w * 0.5;
-  const mw = w - x0 - 14 * s;
-  const grad = g.createLinearGradient(x0, 0, w, h);
-  grad.addColorStop(0, `hsl(${(t * 40) % 360} 70% 35%)`);
-  grad.addColorStop(1, `hsl(${(t * 40 + 140) % 360} 70% 30%)`);
-  g.fillStyle = grad;
-  g.fillRect(x0, 60 * s, mw, h - 74 * s);
-  for (let k = 0; k < 7; k++) {
-    const cx = x0 + mw / 2 + Math.cos(t * (0.9 + k * 0.23) + k) * mw * 0.38;
-    const cy = 60 * s + (h - 74 * s) / 2 + Math.sin(t * (1.3 + k * 0.17) + k * 2) * (h - 74 * s) * 0.36;
-    g.fillStyle = `hsl(${(k * 52 + t * 90) % 360} 85% 60% / 0.85)`;
-    g.beginPath();
-    g.arc(cx, cy, (18 + k * 5) * s, 0, Math.PI * 2);
-    g.fill();
-  }
-  g.save();
-  g.translate(x0 + mw / 2, 60 * s + (h - 74 * s) / 2);
-  g.rotate(t * 1.7);
-  g.fillStyle = '#ffffffd0';
-  g.fillRect(-mw * 0.35, -5 * s, mw * 0.7, 10 * s);
-  g.restore();
-  // Top bar: clock with milliseconds (compare panels to see delay)
-  g.fillStyle = '#000';
-  g.fillRect(0, 0, w, 50 * s);
+  g.fillStyle = '#000000b0';
+  g.fillRect(0, 0, 330 * s, 44 * s);
   g.fillStyle = '#fff';
-  g.font = `bold ${26 * s}px ui-monospace, Menlo, monospace`;
+  g.font = `bold ${24 * s}px ui-monospace, Menlo, monospace`;
   const ms = Math.floor(performance.now()) % 100000;
-  g.fillText(`${(ms / 1000).toFixed(3)} s   frame ${n}`, 16 * s, 35 * s);
+  g.fillText(`${(ms / 1000).toFixed(3)} s  #${n}`, 12 * s, 31 * s);
 }
 
 // ---------- simulated connection ----------
@@ -375,6 +330,10 @@ async function startSession() {
   if (!('VideoEncoder' in window)) {
     $('s-src').textContent = '✗ WebCodecs not available in this browser';
     return false;
+  }
+  if (!clip) {
+    $('s-src').textContent = 'loading Big Buck Bunny…';
+    try { clip = await ClipSource.load(); } catch (e) { $('s-src').textContent = `✗ clip failed: ${e.message}`; return false; }
   }
   const h = opts.res;
   const w = Math.round((h * 16) / 9 / 2) * 2;
