@@ -95,6 +95,12 @@
       <button type="button" id="speedtest">Measure</button>
     </div>
   </div>
-  <script type="module" src="./stream.js"></script>
+  <script type="module">
+    // GitHub Pages lets browsers cache files for 10 minutes. Ask for the current version without
+    // the cache, then load every script and clip with ?v=<version> so a new build shows at once.
+    const v = await fetch('../src/version.js', { cache: 'no-store' })
+      .then((r) => r.text()).then((t) => t.match(/'([\d.]+)'/)[1]).catch(() => String(Date.now()));
+    import(`./stream.js?v=${v}`);
+  </script>
 </body>
 </html>

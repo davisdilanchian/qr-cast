@@ -3,8 +3,10 @@
  * pushed through a simulated connection (bandwidth, delay, loss, queueing), decoded and
  * drawn on canvases. This mirrors the planned car path: phone encodes, display decodes to canvas.
  */
-import { APP_VERSION } from '../src/version.js';
-import { ClipSource, CLIP_FPS, CLIP_CREDIT } from './clip.js';
+const V = new URL(import.meta.url).search; // ?v=<version>, passed on to everything loaded below
+const { APP_VERSION } = await import(`../src/version.js${V}`);
+document.querySelector('h1').textContent += ` · v${APP_VERSION}`;
+const { ClipSource, CLIP_FPS, CLIP_CREDIT } = await import(`./clip.js${V}`);
 
 const FPS = CLIP_FPS;
 const GOP = FPS * 4; // periodic keyframe every 4 s; loss also triggers one on demand

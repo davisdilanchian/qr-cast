@@ -58,7 +58,7 @@ export function parseIvf(buf) {
  * as a live source. Keeps a few decoded frames ready; returns null until the first one is ready.
  */
 export class ClipSource {
-  static async load(url = new URL('./media/clip.h264', import.meta.url)) {
+  static async load(url = new URL(`./media/clip.h264${new URL(import.meta.url).search}`, import.meta.url)) {
     const frames = parseAnnexB(await (await fetch(url)).arrayBuffer());
     const src = new ClipSource(frames);
     await src.ready;

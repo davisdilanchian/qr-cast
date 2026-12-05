@@ -111,6 +111,12 @@
     <div class="meta" id="meta"></div>
   </header>
   <main class="grid" id="grid"></main>
-  <script type="module" src="./av.js"></script>
+  <script type="module">
+    // GitHub Pages lets browsers cache files for 10 minutes. Ask for the current version without
+    // the cache, then load every script and clip with ?v=<version> so a new build shows at once.
+    const v = await fetch('../src/version.js', { cache: 'no-store' })
+      .then((r) => r.text()).then((t) => t.match(/'([\d.]+)'/)[1]).catch(() => String(Date.now()));
+    import(`./av.js?v=${v}`);
+  </script>
 </body>
 </html>

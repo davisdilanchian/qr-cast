@@ -3,8 +3,10 @@
  * video is decoded by the page (WebCodecs) and drawn on a canvas; sound goes through Web Audio.
  * Each tile is numbered so results can be reported back by number.
  */
-import { APP_VERSION } from '../src/version.js';
-import { parseAnnexB, parseIvf, CLIP_FPS, CLIP_CREDIT } from './clip.js';
+const V = new URL(import.meta.url).search; // ?v=<version>, passed on to everything loaded below
+const { APP_VERSION } = await import(`../src/version.js${V}`);
+document.querySelector('h1').textContent += ` · v${APP_VERSION}`;
+const { parseAnnexB, parseIvf, CLIP_FPS, CLIP_CREDIT } = await import(`./clip.js${V}`);
 
 const grid = document.getElementById('grid');
 const summary = document.getElementById('summary');
@@ -33,7 +35,7 @@ const toneAt = (t) => 0.5 * Math.sin(2 * Math.PI * 880 * t) * (t % 1 < 0.1 ? 1 :
 
 const fileCache = new Map();
 function fetchBytes(name) {
-  if (!fileCache.has(name)) fileCache.set(name, fetch(MEDIA + name).then((r) => {
+  if (!fileCache.has(name)) fileCache.set(name, fetch(MEDIA + name + V).then((r) => {
     if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
     return r.arrayBuffer();
   }));
@@ -290,7 +292,7 @@ function fileAudioTest(name) {
 }
 
 function audioElementTest(tile) {
-  const a = new Audio(MEDIA + 'clip.mp3');
+  const a = new Audio(MEDIA + 'clip.mp3' + V);
   tile.area.replaceChildren(Object.assign(document.createElement('div'), { className: 'big', textContent: '<audio> element' }));
   let last = -1;
   let moving = 0;
