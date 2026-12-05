@@ -89,6 +89,11 @@
     .info { padding: 9px 12px 11px; }
     .info b { display: block; font-size: 15px; }
     .info small { color: #a1a1aa; display: block; font-size: 12px; }
+    .tile button.play { margin-top: 8px; width: 100%; padding: 10px; font-size: 16px; }
+    .tile button.play.playing { background: #f87171; color: #0b0c0e; }
+    .tile.wide { grid-column: span 2; }
+    @media (max-width: 620px) { .tile.wide { grid-column: auto; } }
+    .section { grid-column: 1 / -1; margin: 10px 0 0; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: #71717a; }
     .status { margin-top: 6px; font: 12px ui-monospace, Menlo, monospace; color: #a1a1aa; }
     .tile.ok .status { color: #34d399; }
     .tile.fail .status { color: #f87171; }
@@ -96,8 +101,8 @@
 </head>
 <body>
   <header>
-    <h1>Media test grid</h1>
-    <p>Each numbered tile tries a different way to show moving video. Tell Claude which numbers show <b>moving</b> video and which stay black or frozen.</p>
+    <h1>Video + audio test grid</h1>
+    <p>Tap <b>Play</b> on each tile, one at a time. Tell Claude which numbers show moving video and which ones you can <b>hear</b>. Tiles 1–2 should beep on every white flash.</p>
     <span id="summary">Running…</span>
     <button type="button" id="restart">Run again</button>
     <button type="button" class="ghost" id="back">Back to QR Cast</button>

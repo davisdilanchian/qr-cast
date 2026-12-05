@@ -1,388 +1,512 @@
 /**
- * Media test grid: each tile tries a different way to get moving video onto this screen,
- * so we can see which playback paths a given browser (TV, car, kiosk) actually supports.
+ * Video + audio test grid for browsers whose <video> element is blocked (e.g. car screens):
+ * video is decoded by the page (WebCodecs) and drawn on a canvas; sound goes through Web Audio.
+ * Each tile is numbered so results can be reported back by number.
  */
-import { MqttWsClient } from '../src/mqtt-ws.js';
-import { DEFAULT_BROKERS } from '../src/signaling.js';
 import { APP_VERSION } from '../src/version.js';
 
-const W = 480;
-const H = 270;
-const TIMEOUT_MS = 12000;
 const grid = document.getElementById('grid');
 const summary = document.getElementById('summary');
-let cleanups = [];
+const MEDIA = './media/';
 let results = [];
+let stopCurrent = null; // stops whatever tile is playing
+let ctx = null; // one shared AudioContext, created on the first tap
 
 document.getElementById('meta').textContent =
   `QR Cast v${APP_VERSION} · ${navigator.userAgent} · screen ${screen.width}×${screen.height} @${devicePixelRatio}x`;
 document.getElementById('back').addEventListener('click', () => { location.href = '../'; });
-document.getElementById('restart').addEventListener('click', () => runAll());
+document.getElementById('restart').addEventListener('click', () => location.reload());
 
-function onCleanup(fn) { cleanups.push(fn); }
-
-/** Animated test pattern: hue sweep, moving bar, label and frame counter. */
-function makeSource(label) {
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const g = canvas.getContext('2d');
-  let n = 0;
-  const timer = setInterval(() => {
-    n++;
-    g.fillStyle = `hsl(${(n * 4) % 360} 65% 38%)`;
-    g.fillRect(0, 0, W, H);
-    g.fillStyle = '#ffffffcc';
-    g.fillRect(((n * 6) % (W + 80)) - 80, 0, 80, H);
-    g.fillStyle = '#000000a0';
-    g.fillRect(0, H - 64, W, 64);
-    g.fillStyle = '#fff';
-    g.font = 'bold 30px system-ui, sans-serif';
-    g.textAlign = 'center';
-    g.fillText(`${label} · ${n}`, W / 2, H - 22);
-  }, 33);
-  onCleanup(() => clearInterval(timer));
-  return { canvas, stream: () => canvas.captureStream?.(30) };
+function audioCtx() {
+  if (!ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) throw new Error('Web Audio not available');
+    ctx = new AC({ latencyHint: 'interactive' });
+  }
+  if (ctx.state === 'suspended') ctx.resume();
+  return ctx;
 }
 
-function makeTile(num, title, how) {
+/** Test tone: 880 Hz beep for 0.1 s at the start of every second over a quiet 220 Hz hum. */
+const toneAt = (t) => 0.5 * Math.sin(2 * Math.PI * 880 * t) * (t % 1 < 0.1 ? 1 : 0) + 0.1 * Math.sin(2 * Math.PI * 220 * t);
+
+const fileCache = new Map();
+function fetchBytes(name) {
+  if (!fileCache.has(name)) fileCache.set(name, fetch(MEDIA + name).then((r) => {
+    if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+    return r.arrayBuffer();
+  }));
+  return fileCache.get(name);
+}
+
+function decodeAudioFile(name) {
+  return fetchBytes(name).then((buf) => new Promise((resolve, reject) => {
+    // Older Safari/Chromium builds only support the callback form.
+    const p = audioCtx().decodeAudioData(buf.slice(0), resolve, reject);
+    if (p?.then) p.then(resolve, reject);
+  }));
+}
+
+// ---------- tile UI ----------
+
+function section(text) {
+  const h = document.createElement('h2');
+  h.className = 'section';
+  h.textContent = text;
+  grid.appendChild(h);
+}
+
+function makeTile(num, title, how, { wide = false } = {}) {
   const el = document.createElement('section');
-  el.className = 'tile';
+  el.className = `tile${wide ? ' wide' : ''}`;
   el.innerHTML = `<div class="num">${num}</div><div class="area"></div>
-    <div class="info"><b></b><small></small><div class="status">starting…</div></div>`;
+    <div class="info"><b></b><small></small><div class="status">not started</div>
+    <button type="button" class="play">▶ Play</button></div>`;
   el.querySelector('b').textContent = title;
   el.querySelector('small').textContent = how;
   grid.appendChild(el);
   const statusEl = el.querySelector('.status');
-  const result = { num, title, state: 'pending' };
+  const btn = el.querySelector('.play');
+  const result = { num, state: 'pending' };
   results.push(result);
-  let done = false;
-  const finish = (state, text) => {
-    if (done) return;
-    done = true;
-    result.state = state;
-    el.classList.toggle('ok', state === 'ok');
-    el.classList.toggle('fail', state === 'fail');
-    statusEl.textContent = (state === 'ok' ? '✓ ' : state === 'fail' ? '✗ ' : '') + text;
-    updateSummary();
-  };
-  const timeout = setTimeout(() => finish('fail', 'nothing after 12 s'), TIMEOUT_MS);
-  onCleanup(() => clearTimeout(timeout));
-  return {
+  const tile = {
     area: el.querySelector('.area'),
-    set: (text) => { if (!done) statusEl.textContent = text; },
-    ok: (text) => { clearTimeout(timeout); finish('ok', text); },
-    fail: (text) => { clearTimeout(timeout); finish('fail', text); },
-    manual: (text) => { clearTimeout(timeout); finish('manual', text); },
+    btn,
+    set: (t) => { statusEl.textContent = t; },
+    mark(state, text) {
+      result.state = state;
+      el.classList.toggle('ok', state === 'ok');
+      el.classList.toggle('fail', state === 'fail');
+      statusEl.textContent = (state === 'ok' ? '✓ ' : state === 'fail' ? '✗ ' : '') + text;
+      updateSummary();
+    },
+    ok: (t) => tile.mark('ok', t),
+    fail: (t) => tile.mark('fail', t),
   };
+  return tile;
 }
 
 function updateSummary() {
   const ok = results.filter((r) => r.state === 'ok').map((r) => r.num);
   const fail = results.filter((r) => r.state === 'fail').map((r) => r.num);
-  const pending = results.filter((r) => r.state === 'pending').length;
-  summary.textContent = `Working: ${ok.join(', ') || '–'}   ·   Failed: ${fail.join(', ') || '–'}${pending ? `   ·   ${pending} still running` : ''}`;
+  summary.textContent = `Working: ${ok.join(', ') || '–'}   ·   Failed: ${fail.join(', ') || '–'}`;
 }
 
-function newVideo() {
-  const v = document.createElement('video');
-  v.muted = true;
-  v.loop = true;
-  v.autoplay = true;
-  v.playsInline = true;
-  v.setAttribute('playsinline', '');
-  onCleanup(() => { try { v.pause(); v.removeAttribute('src'); v.srcObject = null; v.load(); } catch { /* ignore */ } });
-  return v;
-}
-
-/** Marks the tile ok once the <video> really paints frames (not just "loaded"). */
-function watchVideo(video, tile, extra = () => '') {
-  let frames = 0;
-  if (video.requestVideoFrameCallback) {
-    const tick = () => { frames++; video.requestVideoFrameCallback(tick); };
-    video.requestVideoFrameCallback(tick);
-  }
-  let lastT = -1;
-  let advancing = 0;
-  const poll = setInterval(() => {
-    if (video.currentTime !== lastT) advancing++;
-    lastT = video.currentTime;
-    const painting = video.requestVideoFrameCallback ? frames > 10 : advancing > 3;
-    if (video.videoWidth > 0 && painting) {
-      tile.ok(`playing ${video.videoWidth}×${video.videoHeight}${extra()}`);
-      clearInterval(poll);
-    } else {
-      tile.set(`waiting… size ${video.videoWidth}×${video.videoHeight}, frames ${frames}`);
-    }
-  }, 500);
-  onCleanup(() => clearInterval(poll));
-  video.addEventListener('error', () => {
-    const e = video.error;
-    tile.fail(`error ${e?.code ?? ''} ${e?.message || ''}`.trim());
-  });
-  video.play().catch((err) => tile.set(`play() blocked: ${err.name} — tap "Run again"`));
-}
-
-// ---------- Tests ----------
-
-function testCanvas(tile) {
-  const src = makeSource('Canvas');
-  tile.area.appendChild(src.canvas);
-  let n = 0;
-  const raf = () => { n++; id = requestAnimationFrame(raf); };
-  let id = requestAnimationFrame(raf);
-  onCleanup(() => cancelAnimationFrame(id));
-  setTimeout(() => tile.ok(`drawing (${Math.round(n / 2)} fps screen refresh)`), 2000);
-}
-
-function testFile(file, mime) {
-  return (tile) => {
-    const v = newVideo();
-    tile.area.appendChild(v);
-    const can = v.canPlayType(mime) || 'no';
-    if (can === 'no') tile.set(`canPlayType says no; trying anyway…`);
-    v.src = `./media/${file}`;
-    watchVideo(v, tile, () => ` (canPlayType: ${can})`);
+/** Wires a Play/Stop button. start(tile) returns a stop function (or a promise of one). */
+function playable(tile, start, seconds = null) {
+  let stopFn = null;
+  let timer = null;
+  const stop = () => {
+    clearTimeout(timer);
+    if (stopFn) { try { stopFn(); } catch { /* ignore */ } }
+    stopFn = null;
+    tile.btn.textContent = '▶ Play';
+    tile.btn.classList.remove('playing');
+    if (stopCurrent === stop) stopCurrent = null;
   };
-}
-
-async function testMse(tile) {
-  const mime = 'video/mp4; codecs="avc1.42C01E"';
-  const MS = window.MediaSource || window.ManagedMediaSource;
-  if (!MS) return tile.fail('MediaSource API not available');
-  if (!MS.isTypeSupported(mime)) return tile.fail('MSE says H.264 not supported');
-  const v = newVideo();
-  v.loop = false;
-  tile.area.appendChild(v);
-  const ms = new MS();
-  v.src = URL.createObjectURL(ms);
-  ms.addEventListener('sourceopen', async () => {
+  tile.btn.addEventListener('click', async () => {
+    if (stopFn) return stop();
+    stopCurrent?.();
+    stopCurrent = stop;
+    tile.btn.textContent = '■ Stop';
+    tile.btn.classList.add('playing');
+    tile.set('starting…');
     try {
-      const buf = await (await fetch('./media/h264.mp4')).arrayBuffer();
-      const sb = ms.addSourceBuffer(mime);
-      sb.addEventListener('updateend', () => { if (ms.readyState === 'open') ms.endOfStream(); }, { once: true });
-      sb.appendBuffer(buf);
+      stopFn = (await start(tile)) || (() => {});
+      if (stopCurrent !== stop) { stopFn(); stopFn = null; return; }
+      if (seconds) timer = setTimeout(stop, seconds * 1000);
     } catch (err) {
-      tile.fail(`append failed: ${err.message}`);
+      tile.fail(`${err?.name || 'Error'}: ${err?.message || err}`);
+      stop();
     }
-  }, { once: true });
-  v.addEventListener('ended', () => { v.currentTime = 0; v.play().catch(() => {}); });
-  watchVideo(v, tile);
+  });
 }
 
-/** Pair of RTCPeerConnections in this page; nothing leaves the device. */
-async function loopbackPair() {
-  const a = new RTCPeerConnection();
-  const b = new RTCPeerConnection();
-  onCleanup(() => { a.close(); b.close(); });
-  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate).catch(() => {});
-  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate).catch(() => {});
-  return { a, b };
-}
-
-async function connect(a, b) {
-  await a.setLocalDescription(await a.createOffer());
-  await b.setRemoteDescription(a.localDescription);
-  await b.setLocalDescription(await b.createAnswer());
-  await a.setRemoteDescription(b.localDescription);
-}
-
-function testWebRtc(codecName) {
-  return async (tile) => {
-    if (!window.RTCPeerConnection) return tile.fail('WebRTC not available');
-    const caps = RTCRtpReceiver.getCapabilities?.('video')?.codecs || [];
-    const wanted = caps.filter((c) => c.mimeType.toLowerCase() === `video/${codecName.toLowerCase()}`);
-    if (wanted.length === 0) return tile.fail(`${codecName} not offered by this browser`);
-    const src = makeSource(`WebRTC ${codecName}`);
-    const stream = src.stream();
-    if (!stream) return tile.fail('canvas.captureStream not available');
-    const { a, b } = await loopbackPair();
-    const tx = a.addTransceiver(stream.getVideoTracks()[0], { direction: 'sendonly', streams: [stream] });
-    try { tx.setCodecPreferences(wanted); } catch (err) { return tile.fail(`setCodecPreferences: ${err.message}`); }
-    const v = newVideo();
-    tile.area.appendChild(v);
-    b.ontrack = (e) => { v.srcObject = e.streams[0] || new MediaStream([e.track]); watchVideo(v, tile, () => usedCodec); };
-    let usedCodec = '';
-    const statsTimer = setInterval(async () => {
-      const r = await b.getStats();
-      r.forEach((s) => {
-        if (s.type === 'inbound-rtp' && s.kind === 'video') {
-          const c = r.get(s.codecId)?.mimeType?.replace('video/', '') || '?';
-          const impl = s.decoderImplementation ? ` (${s.decoderImplementation})` : '';
-          usedCodec = ` · ${c}${impl} · decoded ${s.framesDecoded ?? 0}`;
-        }
-      });
-    }, 700);
-    onCleanup(() => clearInterval(statsTimer));
-    try { await connect(a, b); } catch (err) { tile.fail(`negotiation: ${err.message}`); }
+/** Level meter on a canvas, fed by an AnalyserNode. Returns { analyser, peak(), stop() }. */
+function meter(tile) {
+  const c = document.createElement('canvas');
+  c.width = 480;
+  c.height = 270;
+  tile.area.replaceChildren(c);
+  const g = c.getContext('2d');
+  const analyser = audioCtx().createAnalyser();
+  analyser.fftSize = 1024;
+  const data = new Float32Array(analyser.fftSize);
+  let peak = 0;
+  let raf = 0;
+  const draw = () => {
+    analyser.getFloatTimeDomainData(data);
+    let max = 0;
+    for (const v of data) max = Math.max(max, Math.abs(v));
+    peak = Math.max(peak, max);
+    g.fillStyle = '#0b0c0e';
+    g.fillRect(0, 0, c.width, c.height);
+    g.strokeStyle = '#34d399';
+    g.lineWidth = 3;
+    g.beginPath();
+    for (let i = 0; i < data.length; i++) {
+      const x = (i / data.length) * c.width;
+      const y = c.height / 2 - data[i] * c.height * 0.45;
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.stroke();
+    g.fillStyle = '#34d399';
+    g.fillRect(0, c.height - 14, Math.min(1, max * 1.6) * c.width, 14);
+    raf = requestAnimationFrame(draw);
   };
+  draw();
+  return { analyser, peak: () => peak, stop: () => cancelAnimationFrame(raf) };
 }
 
-async function testDataChannelJpeg(tile) {
-  if (!window.RTCPeerConnection) return tile.fail('WebRTC not available');
-  const src = makeSource('DataChannel JPEG');
-  const img = document.createElement('img');
-  tile.area.appendChild(img);
-  const { a, b } = await loopbackPair();
-  const dc = a.createDataChannel('frames', { ordered: false, maxRetransmits: 0 });
-  let got = 0;
-  b.ondatachannel = (e) => { e.channel.onmessage = (m) => { img.src = m.data; got++; }; };
-  dc.onopen = () => {
-    const t = setInterval(() => { if (dc.readyState === 'open') dc.send(src.canvas.toDataURL('image/jpeg', 0.6)); }, 100);
-    onCleanup(() => clearInterval(t));
-    setTimeout(() => (got > 10 ? tile.ok(`${Math.round(got / 3)} frames/s, no video decoder needed`) : tile.fail(`only ${got} frames`)), 3000);
-  };
-  try { await connect(a, b); } catch (err) { tile.fail(`negotiation: ${err.message}`); }
+// ---------- containers: raw H.264 (Annex B) and IVF (VP8) ----------
+
+/** Splits an Annex B H.264 stream into access units (one per frame) using AUD NAL units. */
+function parseAnnexB(buf) {
+  const b = new Uint8Array(buf);
+  const starts = [];
+  for (let i = 0; i + 3 < b.length; i++) {
+    if (b[i] === 0 && b[i + 1] === 0 && (b[i + 2] === 1 || (b[i + 2] === 0 && b[i + 3] === 1))) {
+      const sc = b[i + 2] === 1 ? 3 : 4;
+      starts.push({ at: i, data: i + sc });
+      i += sc - 1;
+    }
+  }
+  const frames = [];
+  let cur = null;
+  starts.forEach((s, k) => {
+    const end = k + 1 < starts.length ? starts[k + 1].at : b.length;
+    const type = b[s.data] & 0x1f;
+    if (type === 9 || !cur) {
+      if (cur && cur.parts.length) frames.push(cur);
+      cur = { parts: [], key: false };
+    }
+    if (type === 5) cur.key = true;
+    cur.parts.push(b.subarray(s.at, end));
+  });
+  if (cur && cur.parts.length) frames.push(cur);
+  return frames.map((f) => {
+    const len = f.parts.reduce((n, p) => n + p.length, 0);
+    const data = new Uint8Array(len);
+    let o = 0;
+    for (const p of f.parts) { data.set(p, o); o += p.length; }
+    return { data, key: f.key };
+  });
 }
 
-function testWebCodecs(codec, label) {
+function parseIvf(buf) {
+  const v = new DataView(buf);
+  const headerLen = v.getUint16(6, true);
+  const frames = [];
+  for (let o = headerLen; o + 12 <= buf.byteLength;) {
+    const size = v.getUint32(o, true);
+    const data = new Uint8Array(buf, o + 12, size);
+    frames.push({ data, key: (data[0] & 1) === 0 });
+    o += 12 + size;
+  }
+  return frames;
+}
+
+// ---------- video player: WebCodecs -> canvas, Web Audio clock ----------
+
+function playerTest({ video, parse, codec, audio, fps = 30 }) {
   return async (tile) => {
-    if (!('VideoEncoder' in window) || !('VideoDecoder' in window)) return tile.fail('WebCodecs not available');
-    const encCfg = { codec, width: W, height: H, bitrate: 600_000, framerate: 30 };
-    if (codec.startsWith('avc1')) encCfg.avc = { format: 'annexb' };
-    const decCfg = { codec, codedWidth: W, codedHeight: H };
-    const [es, ds] = await Promise.all([
-      VideoEncoder.isConfigSupported(encCfg).catch(() => ({ supported: false })),
-      VideoDecoder.isConfigSupported(decCfg).catch(() => ({ supported: false })),
-    ]);
-    if (!ds.supported) return tile.fail(`${label} decoder not supported`);
-    if (!es.supported) return tile.fail(`${label} decoder OK, but no encoder to make test frames`);
-    const src = makeSource(`WebCodecs ${label}`);
-    const out = document.createElement('canvas');
-    out.width = W;
-    out.height = H;
-    tile.area.appendChild(out);
-    const g = out.getContext('2d');
-    let decoded = 0;
+    if (!('VideoDecoder' in window)) throw new Error('WebCodecs not available');
+    const sup = await VideoDecoder.isConfigSupported({ codec, codedWidth: 640, codedHeight: 360 });
+    if (!sup.supported) throw new Error(`${codec} decoder not supported`);
+    const frames = parse(await fetchBytes(video));
+    let buffer = null;
+    let audioErr = '';
+    try { buffer = await decodeAudioFile(audio); } catch (err) { audioErr = err?.message || String(err); }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 360;
+    tile.area.replaceChildren(canvas);
+    const g = canvas.getContext('2d');
+
+    const queue = [];
+    let drawn = 0;
+    let lastDrawnTs = 0;
     const dec = new VideoDecoder({
-      output: (f) => { g.drawImage(f, 0, 0, W, H); f.close(); decoded++; },
+      output: (f) => queue.push(f),
       error: (e) => tile.fail(`decode error: ${e.message}`),
     });
-    dec.configure(decCfg);
-    const enc = new VideoEncoder({
-      output: (chunk) => { if (dec.state === 'configured') dec.decode(chunk); },
-      error: (e) => tile.fail(`encode error: ${e.message}`),
-    });
-    enc.configure(encCfg);
-    onCleanup(() => { try { enc.close(); } catch { /* */ } try { dec.close(); } catch { /* */ } });
-    let n = 0;
-    const t = setInterval(() => {
-      if (enc.state !== 'configured') return;
-      const frame = new VideoFrame(src.canvas, { timestamp: n * 33333 });
-      enc.encode(frame, { keyFrame: n % 30 === 0 });
-      frame.close();
+    dec.configure({ codec, codedWidth: 640, codedHeight: 360, optimizeForLatency: true });
+
+    // Audio drives the clock when it works (that's what keeps lip sync); otherwise wall time.
+    const ac = audioCtx();
+    let src = null;
+    let level = null;
+    const t0 = ac.currentTime + 0.2;
+    const wall0 = performance.now() + 200;
+    if (buffer) {
+      level = ac.createAnalyser();
+      src = ac.createBufferSource();
+      src.buffer = buffer;
+      src.connect(level).connect(ac.destination);
+      src.start(t0);
+    }
+    const now = () => (buffer && ac.state === 'running' ? ac.currentTime - t0 : (performance.now() - wall0) / 1000);
+    const duration = frames.length / fps;
+    const lvl = new Float32Array(512);
+    let heard = 0;
+
+    let feed = 0;
+    let raf = 0;
+    const startWall = performance.now();
+    const loop = () => {
+      const t = now();
+      if (t >= 0) {
+        while (feed < frames.length && feed <= t * fps + 6 && dec.decodeQueueSize < 8) {
+          const f = frames[feed];
+          dec.decode(new EncodedVideoChunk({ type: f.key ? 'key' : 'delta', timestamp: Math.round((feed * 1e6) / fps), data: f.data }));
+          feed++;
+        }
+        let show = null;
+        while (queue.length && queue[0].timestamp / 1e6 <= t) {
+          if (show) show.close();
+          show = queue.shift();
+        }
+        if (show) {
+          g.drawImage(show, 0, 0, canvas.width, canvas.height);
+          lastDrawnTs = show.timestamp / 1e6;
+          show.close();
+          drawn++;
+        }
+        if (level) {
+          level.getFloatTimeDomainData(lvl);
+          for (const x of lvl) heard = Math.max(heard, Math.abs(x));
+        }
+        const secs = Math.max(0.5, (performance.now() - startWall) / 1000 - 0.2);
+        tile.set(`${Math.round(drawn / secs)} fps · sync ${Math.round((t - lastDrawnTs) * 1000)} ms · sound ${buffer ? (heard > 0.05 ? 'playing' : '…') : 'off'}`);
+      }
+      if (t < duration + 0.3) raf = requestAnimationFrame(loop);
+      else finish();
+    };
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      const fpsOut = Math.round(drawn / duration);
+      if (drawn > fps * 2 && buffer) tile.ok(`video ${fpsOut} fps + sound. Hear a beep on each white flash?`);
+      else if (drawn > fps * 2) tile.fail(`video ${fpsOut} fps OK, but no sound: ${audioErr || 'audio blocked'}`);
+      else tile.fail(`only ${drawn} frames drawn${buffer ? '' : `; audio: ${audioErr}`}`);
+      tile.btn.click();
+    };
+    raf = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(raf);
+      try { src?.stop(); } catch { /* ignore */ }
+      queue.forEach((f) => f.close());
+      try { dec.close(); } catch { /* ignore */ }
+      if (!finished && drawn > 0) {
+        finished = true;
+        tile.set(`stopped after ${drawn} frames`);
+      }
+    };
+  };
+}
+
+// ---------- audio tests ----------
+
+function toneTest(tile) {
+  const ac = audioCtx();
+  const m = meter(tile);
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.frequency.value = 660;
+  gain.gain.value = 0.25;
+  osc.connect(gain).connect(m.analyser).connect(ac.destination);
+  osc.start();
+  setTimeout(() => (ac.state === 'running' ? tile.ok(`tone playing (${ac.sampleRate} Hz output). Hear it?`) : tile.fail(`audio context ${ac.state}`)), 800);
+  return () => { osc.stop(); m.stop(); };
+}
+
+function fileAudioTest(name) {
+  return async (tile) => {
+    const buffer = await decodeAudioFile(name);
+    const ac = audioCtx();
+    const m = meter(tile);
+    const src = ac.createBufferSource();
+    src.buffer = buffer;
+    src.connect(m.analyser).connect(ac.destination);
+    src.start();
+    tile.ok(`decoded ${buffer.duration.toFixed(1)} s, playing. Hear beeps?`);
+    return () => { try { src.stop(); } catch { /* */ } m.stop(); };
+  };
+}
+
+function audioElementTest(tile) {
+  const a = new Audio(MEDIA + 'clip.mp3');
+  tile.area.replaceChildren(Object.assign(document.createElement('div'), { className: 'big', textContent: '<audio> element' }));
+  let last = -1;
+  let moving = 0;
+  const poll = setInterval(() => {
+    if (a.currentTime !== last && a.currentTime > 0) moving++;
+    last = a.currentTime;
+    if (moving > 2) tile.ok(`playing (${a.currentTime.toFixed(1)} s). Hear beeps?`);
+  }, 400);
+  a.addEventListener('error', () => tile.fail(`error ${a.error?.code ?? ''} ${a.error?.message || ''}`));
+  return a.play().then(() => () => { clearInterval(poll); a.pause(); }, (err) => {
+    clearInterval(poll);
+    throw err;
+  });
+}
+
+/** Schedules PCM chunks back to back on the Web Audio clock (how a live stream would play). */
+function pcmScheduler(ac, out) {
+  let next = 0;
+  return (samples, rate) => {
+    const buf = ac.createBuffer(1, samples.length, rate);
+    buf.copyToChannel(samples, 0);
+    const s = ac.createBufferSource();
+    s.buffer = buf;
+    s.connect(out);
+    if (next < ac.currentTime + 0.05) next = ac.currentTime + 0.12;
+    s.start(next);
+    next += buf.duration;
+  };
+}
+
+async function webCodecsAudioTest(tile) {
+  if (!('AudioEncoder' in window) || !('AudioDecoder' in window)) throw new Error('WebCodecs audio not available');
+  const cfg = { codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 64000 };
+  const [es, ds] = await Promise.all([AudioEncoder.isConfigSupported(cfg), AudioDecoder.isConfigSupported({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 })]);
+  if (!ds.supported) throw new Error('Opus decoder not supported');
+  if (!es.supported) throw new Error('Opus decoder OK, but no encoder to make test audio');
+  const ac = audioCtx();
+  const m = meter(tile);
+  const play = pcmScheduler(ac, m.analyser);
+  m.analyser.connect(ac.destination);
+  let decoded = 0;
+  const dec = new AudioDecoder({
+    output: (d) => {
+      const pcm = new Float32Array(d.numberOfFrames);
+      d.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' });
+      play(pcm, d.sampleRate);
+      decoded++;
+      d.close();
+    },
+    error: (e) => tile.fail(`decode: ${e.message}`),
+  });
+  dec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+  const enc = new AudioEncoder({ output: (chunk) => dec.state === 'configured' && dec.decode(chunk), error: (e) => tile.fail(`encode: ${e.message}`) });
+  enc.configure(cfg);
+  let n = 0;
+  const N = 960; // 20 ms
+  const t = setInterval(() => {
+    for (let k = 0; k < 2; k++) {
+      const data = new Float32Array(N);
+      for (let i = 0; i < N; i++) data[i] = toneAt((n * N + i) / 48000);
+      enc.encode(new AudioData({ format: 'f32', sampleRate: 48000, numberOfFrames: N, numberOfChannels: 1, timestamp: Math.round((n * N * 1e6) / 48000), data }));
       n++;
-    }, 33);
-    onCleanup(() => clearInterval(t));
-    setTimeout(() => (decoded > 10 ? tile.ok(`decoded ${Math.round(decoded / 3)} fps to canvas`) : tile.fail(`decoded only ${decoded} frames`)), 3000);
-  };
+    }
+  }, 40);
+  setTimeout(() => (decoded > 20 ? tile.ok(`Opus decoded live (${decoded} packets). Hear beeps?`) : tile.fail(`only ${decoded} packets decoded`)), 2000);
+  return () => { clearInterval(t); m.stop(); try { enc.close(); dec.close(); } catch { /* */ } };
 }
 
-/** JPEG frames through the same public internet relays QR Cast uses for pairing. */
-function testRelayJpeg(tile) {
-  const src = makeSource('Internet relay');
-  const img = document.createElement('img');
-  tile.area.appendChild(img);
-  const topic = `qrcast-test/${crypto.getRandomValues(new Uint32Array(2)).join('')}`;
-  const small = document.createElement('canvas');
-  small.width = 320;
-  small.height = 180;
+async function loopback() {
+  const a = new RTCPeerConnection();
+  const b = new RTCPeerConnection();
+  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate).catch(() => {});
+  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate).catch(() => {});
+  return { a, b, connect: async () => {
+    await a.setLocalDescription(await a.createOffer());
+    await b.setRemoteDescription(a.localDescription);
+    await b.setLocalDescription(await b.createAnswer());
+    await a.setRemoteDescription(b.localDescription);
+  }, close: () => { a.close(); b.close(); } };
+}
+
+/** Raw PCM over a WebRTC data channel (the channel that worked on this screen), played via Web Audio. */
+async function pcmDataChannelTest(tile) {
+  if (!window.RTCPeerConnection) throw new Error('WebRTC not available');
+  const ac = audioCtx();
+  const m = meter(tile);
+  m.analyser.connect(ac.destination);
+  const play = pcmScheduler(ac, m.analyser);
+  const lb = await loopback();
+  const dc = lb.a.createDataChannel('pcm', { ordered: true });
+  dc.binaryType = 'arraybuffer';
   let got = 0;
-  let latency = 0;
-  let winner = null;
-  const clients = DEFAULT_BROKERS.map((url) => {
-    const host = new URL(url).hostname;
-    const c = new MqttWsClient(url, {
-      onOpen: () => {
-        if (winner) return;
-        winner = { c, host };
-        tile.set(`connected to ${host}, sending frames…`);
-        const t = setInterval(() => {
-          small.getContext('2d').drawImage(src.canvas, 0, 0, 320, 180);
-          c.publish(topic, `${Date.now()}|${small.toDataURL('image/jpeg', 0.5)}`);
-        }, 200);
-        onCleanup(() => clearInterval(t));
-        setTimeout(() => (got > 4
-          ? tile.ok(`${(got / 4).toFixed(1)} frames/s via ${host}, ~${latency} ms delay`)
-          : tile.fail(`relay connected but only ${got} frames came back`)), 4500);
-      },
-      onMessage: (_t, payload) => {
-        const i = payload.indexOf('|');
-        latency = Date.now() - Number(payload.slice(0, i));
-        img.src = payload.slice(i + 1);
-        got++;
-      },
-    });
-    c.subscribe(topic);
-    c.connect();
-    return c;
-  });
-  onCleanup(() => clients.forEach((c) => c.close()));
-}
-
-function testYouTube(tile) {
-  const f = document.createElement('iframe');
-  f.src = 'https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ?autoplay=1&mute=1&playsinline=1&controls=1';
-  f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
-  f.referrerPolicy = 'strict-origin-when-cross-origin';
-  tile.area.appendChild(f);
-  onCleanup(() => { f.src = 'about:blank'; });
-  setTimeout(() => tile.manual('can’t auto-check — is it playing?'), 1500);
-}
-
-async function testStun(tile) {
-  if (!window.RTCPeerConnection) return tile.fail('WebRTC not available');
-  const box = document.createElement('div');
-  box.className = 'big';
-  tile.area.appendChild(box);
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] });
-  onCleanup(() => pc.close());
-  const types = { host: 0, srflx: 0, relay: 0 };
-  pc.onicecandidate = (e) => {
-    const m = e.candidate?.candidate?.match(/ typ (\w+)/);
-    if (m && m[1] in types) types[m[1]]++;
-    box.textContent = `Local addresses: ${types.host} · Public (via STUN): ${types.srflx}`;
+  lb.b.ondatachannel = (e) => {
+    e.channel.binaryType = 'arraybuffer';
+    e.channel.onmessage = (msg) => { play(new Float32Array(msg.data), 24000); got++; };
   };
-  pc.createDataChannel('probe');
-  await pc.setLocalDescription(await pc.createOffer());
-  setTimeout(() => {
-    if (types.srflx > 0) tile.ok('UDP to the internet works; direct links can work on friendly networks');
-    else tile.fail('no STUN reply: UDP is blocked here, so direct phone links need a TURN relay');
-  }, 6000);
+  let n = 0;
+  const N = 960; // 40 ms at 24 kHz
+  let timer = 0;
+  dc.onopen = () => {
+    timer = setInterval(() => {
+      const pcm = new Float32Array(N);
+      for (let i = 0; i < N; i++) pcm[i] = toneAt((n * N + i) / 24000);
+      n++;
+      if (dc.readyState === 'open') dc.send(pcm.buffer);
+    }, 40);
+  };
+  await lb.connect();
+  setTimeout(() => (got > 20 ? tile.ok(`PCM streaming (${got} chunks). Hear beeps?`) : tile.fail(`only ${got} chunks arrived`)), 2500);
+  return () => { clearInterval(timer); m.stop(); lb.close(); };
 }
 
-const TESTS = [
-  ['Canvas animation', 'JavaScript drawing, no video decoding (baseline)', testCanvas],
-  ['MP4 file · H.264', '<video> playing a small H.264 file', testFile('h264.mp4', 'video/mp4; codecs="avc1.42C01E"')],
-  ['WebM file · VP8', '<video> playing a small VP8 file', testFile('vp8.webm', 'video/webm; codecs="vp8"')],
-  ['WebM file · VP9', '<video> playing a small VP9 file', testFile('vp9.webm', 'video/webm; codecs="vp9"')],
-  ['MP4 file · HEVC (H.265)', '<video> playing a small HEVC file', testFile('hevc.mp4', 'video/mp4; codecs="hvc1.1.6.L93.B0"')],
-  ['MP4 file · AV1', '<video> playing a small AV1 file', testFile('av1.mp4', 'video/mp4; codecs="av01.0.04M.08"')],
-  ['Streamed H.264 (MSE)', 'H.264 fed in chunks through Media Source Extensions', testMse],
-  ['WebRTC · H.264', 'Live stream on this device, H.264 (what the iPhone app sends)', testWebRtc('H264')],
-  ['WebRTC · VP8', 'Live stream on this device, VP8', testWebRtc('VP8')],
-  ['WebRTC · VP9', 'Live stream on this device, VP9', testWebRtc('VP9')],
-  ['WebRTC · AV1', 'Live stream on this device, AV1', testWebRtc('AV1')],
-  ['WebRTC data channel · JPEG', 'Frames sent as pictures over WebRTC, no video decoder', testDataChannelJpeg],
-  ['WebCodecs · H.264', 'Page decodes H.264 itself and draws to a canvas', testWebCodecs('avc1.42E01E', 'H.264')],
-  ['WebCodecs · VP8', 'Page decodes VP8 itself and draws to a canvas', testWebCodecs('vp8', 'VP8')],
-  ['Internet relay · JPEG', 'Pictures through the public pairing relays (works when direct links fail)', testRelayJpeg],
-  ['YouTube embed', 'youtube-nocookie.com player', testYouTube],
-  ['Direct-link check (STUN)', 'Can this network reach the internet over UDP?', testStun],
-];
-
-function runAll() {
-  cleanups.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
-  cleanups = [];
-  results = [];
-  grid.innerHTML = '';
-  summary.textContent = 'Running…';
-  TESTS.forEach(([title, how, fn], i) => {
-    const tile = makeTile(i + 1, title, how);
-    Promise.resolve()
-      .then(() => fn(tile))
-      .catch((err) => tile.fail(`${err?.name || 'Error'}: ${err?.message || err}`));
-  });
+/** Tone from Web Audio -> WebRTC audio track -> back out through an <audio> element or Web Audio. */
+function webRtcAudioTest(viaWebAudio) {
+  return async (tile) => {
+    if (!window.RTCPeerConnection) throw new Error('WebRTC not available');
+    const ac = audioCtx();
+    const m = meter(tile);
+    const osc = ac.createOscillator();
+    const beep = ac.createGain();
+    osc.frequency.value = 880;
+    beep.gain.value = 0;
+    for (let i = 0; i < 6; i++) {
+      beep.gain.setValueAtTime(0.4, ac.currentTime + 0.3 + i);
+      beep.gain.setValueAtTime(0, ac.currentTime + 0.4 + i);
+    }
+    const dest = ac.createMediaStreamDestination();
+    osc.connect(beep).connect(dest);
+    osc.start();
+    const lb = await loopback();
+    lb.a.addTrack(dest.stream.getAudioTracks()[0], dest.stream);
+    const el = new Audio();
+    lb.b.ontrack = (e) => {
+      const stream = e.streams[0] || new MediaStream([e.track]);
+      el.srcObject = stream;
+      if (viaWebAudio) {
+        el.muted = true; // Chromium only pulls remote audio into Web Audio if a media element also holds it
+        ac.createMediaStreamSource(stream).connect(m.analyser).connect(ac.destination);
+      }
+      el.play().catch((err) => tile.fail(`play() blocked: ${err.name}`));
+    };
+    await lb.connect();
+    setTimeout(() => {
+      if (viaWebAudio) {
+        m.peak() > 0.02 ? tile.ok('audio arriving into Web Audio. Hear beeps?') : tile.fail('no audio level arrived');
+      } else {
+        el.currentTime > 0.5 ? tile.ok(`<audio> playing ${el.currentTime.toFixed(1)} s. Hear beeps?`) : tile.fail('<audio> element did not play');
+      }
+    }, 2500);
+    return () => { osc.stop(); m.stop(); el.pause(); lb.close(); };
+  };
 }
 
-runAll();
+// ---------- grid ----------
+
+section('Video with sound (decoded by the page, drawn on a canvas)');
+playable(makeTile(1, 'H.264 + AAC player', 'WebCodecs H.264 → canvas, AAC via Web Audio. 8 s clip.', { wide: true }),
+  playerTest({ video: 'clip.h264', parse: parseAnnexB, codec: 'avc1.42E01E', audio: 'clip.m4a' }));
+playable(makeTile(2, 'VP8 + Opus player', 'WebCodecs VP8 → canvas, Opus via Web Audio. 8 s clip.', { wide: true }),
+  playerTest({ video: 'clip.ivf', parse: parseIvf, codec: 'vp8', audio: 'clip.ogg' }));
+
+section('Sound only (3 seconds each)');
+playable(makeTile(3, 'Web Audio tone', 'Generated tone, no files'), toneTest, 3);
+playable(makeTile(4, 'AAC file → Web Audio', 'decodeAudioData on .m4a'), fileAudioTest('clip.m4a'), 3);
+playable(makeTile(5, 'MP3 file → Web Audio', 'decodeAudioData on .mp3'), fileAudioTest('clip.mp3'), 3);
+playable(makeTile(6, 'Opus file → Web Audio', 'decodeAudioData on .ogg'), fileAudioTest('clip.ogg'), 3);
+playable(makeTile(7, '<audio> element', 'Browser audio player with an MP3'), audioElementTest, 3);
+playable(makeTile(8, 'WebCodecs Opus (live)', 'Opus encoded and decoded by the page, like a live stream'), webCodecsAudioTest, 3);
+playable(makeTile(9, 'PCM over data channel (live)', 'Raw audio over the WebRTC data channel'), pcmDataChannelTest, 3);
+playable(makeTile(10, 'WebRTC audio → <audio>', 'Normal WebRTC audio track'), webRtcAudioTest(false), 3);
+playable(makeTile(11, 'WebRTC audio → Web Audio', 'WebRTC audio track played through Web Audio'), webRtcAudioTest(true), 3);
+updateSummary();
