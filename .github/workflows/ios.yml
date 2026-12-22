@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   encoder:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +46,7 @@ jobs:
           node ios/tests/play.mjs /tmp/packets/packets.bin
 
   app:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
