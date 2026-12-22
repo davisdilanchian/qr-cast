@@ -9,10 +9,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  encoder:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Run the encoder on a fake screen and app audio
@@ -24,8 +28,13 @@ jobs:
           name: packets
           path: /tmp/packets.bin
           retention-days: 3
+
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
       - name: Compile the app (unsigned)
-        if: always()
         run: |
           xcodebuild -version
           xcodebuild -project ios/QRCast.xcodeproj -scheme QRCast -destination 'generic/platform=iOS' \
