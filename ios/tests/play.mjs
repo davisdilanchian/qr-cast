@@ -23,7 +23,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/ios/tests/play.html`);
   const r = await page.evaluate((x) => window.go(x), readFileSync(process.argv[2]).toString('base64'));
   console.log('result', JSON.stringify(r));
-  assert.ok(r.frames > 90, 'enough video frames sent');
+  assert.ok(r.frames >= 116 && r.frames <= 122, 'about 30 fps sent from a 60 fps screen');
   assert.ok(r.drawn > r.frames * 0.85, 'display drew the frames');
   assert.ok(r.bright - r.dark > 100, 'picture has the white bar on grey');
   assert.ok(r.seconds > 3.5, 'audio covers the clip');

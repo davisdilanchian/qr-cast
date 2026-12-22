@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreMedia
 import Foundation
-import QuartzCore
 import VideoToolbox
 
 // MARK: - Codec path (displays that block WebRTC video, e.g. car browsers)
@@ -77,7 +76,7 @@ final class AvCodecSender {
 
     /// Called on `queue` with each ReplayKit screen buffer.
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, rotation rot: Int) {
-        let now = CACurrentMediaTime()
+        let now = CMTimeGetSeconds(pts) // when the screen changed, not when we got around to it
         // Follow a schedule instead of the gap since the last frame, so a frame that lands a little
         // early or late isn't dropped.
         let interval = 1 / Double(max(1, settings.fps))
@@ -87,7 +86,7 @@ final class AvCodecSender {
             congested += 1
             return
         }
-        nextDue = max(nextDue + interval, now - interval)
+        nextDue = max(nextDue + interval, now)
         let srcW = Double(CVPixelBufferGetWidth(pixelBuffer))
         let srcH = Double(CVPixelBufferGetHeight(pixelBuffer))
         let short = Double(settings.shortEdge > 0 ? settings.shortEdge : 1080)
