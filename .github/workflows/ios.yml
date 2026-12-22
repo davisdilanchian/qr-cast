@@ -3,7 +3,7 @@ name: iOS app build and encoder test
 on:
   push:
     branches: ["main", "claude/**"]
-    paths: ["ios/**", ".github/workflows/ios.yml"]
+    paths: ["ios/**", "src/av-cast.js", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 permissions:
@@ -29,8 +29,24 @@ jobs:
           path: /tmp/packets.bin
           retention-days: 3
 
+  playback:
+    needs: encoder
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packets
+          path: /tmp/packets
+      - name: Play the packets with the display's receiver
+        run: |
+          npm install --no-save --no-package-lock --silent playwright
+          npx playwright install --with-deps chromium > /dev/null
+          node ios/tests/play.mjs /tmp/packets/packets.bin
+
   app:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

@@ -1,0 +1,52 @@
+<!doctype html><meta charset="utf-8"><canvas id="c"></canvas>
+<script type="module">
+// Plays packets written by main.swift through the display's real receiver, at their own pace.
+import { AvReceiver } from '../../src/av-cast.js';
+window.go = async (b64) => {
+  const b = Uint8Array.from(atob(b64), (x) => x.charCodeAt(0));
+  const v = new DataView(b.buffer);
+  const out = { frames: 0, drawn: 0, keyRequests: 0, seconds: 0, peak: 0, jumps: 0, configs: [] };
+  let crossings = 0;
+  let last = 0;
+  const r = new AvReceiver({ canvas: document.getElementById('c'), requestKey: () => out.keyRequests++, requestResend() {}, onStats: (s) => { out.drawn += s.fps; } });
+  const play = r._playAudio.bind(r);
+  r._playAudio = (buf, ts) => {
+    for (const x of buf.getChannelData(0)) {
+      if ((last < 0) !== (x < 0)) crossings++;
+      if (Math.abs(x - last) > 0.1) out.jumps++;
+      out.peak = Math.max(out.peak, Math.abs(x));
+      last = x;
+    }
+    out.seconds += buf.duration;
+    play(buf, ts);
+  };
+  const t0 = performance.now();
+  for (let o = 0; o < b.length;) {
+    const len = v.getUint32(o + 1);
+    const d = b.slice(o + 5, o + 5 + len);
+    if (b[o] === 0) {
+      const m = JSON.parse(new TextDecoder().decode(d));
+      out.configs.push(m);
+      r.configure(m);
+    } else {
+      const p = new DataView(d.buffer);
+      if (d[0] === 1 && p.getUint16(2) === 0) out.frames++;
+      const early = t0 + p.getFloat64(10) / 1000 - performance.now();
+      if (early > 4) await new Promise((k) => setTimeout(k, early));
+      r.push(d);
+    }
+    o += 5 + len;
+  }
+  await new Promise((k) => setTimeout(k, 2100));
+  out.hz = Math.round(crossings / 2 / out.seconds);
+  out.width = c.width;
+  out.height = c.height;
+  // brightness range on the last picture: a white bar on grey, not a blank or smeared frame
+  const px = c.getContext('2d').getImageData(c.width / 2, 0, 1, c.height).data;
+  const lum = [];
+  for (let i = 0; i < px.length; i += 4) lum.push(px[i]);
+  out.dark = Math.min(...lum);
+  out.bright = Math.max(...lum);
+  return out;
+};
+</script>
