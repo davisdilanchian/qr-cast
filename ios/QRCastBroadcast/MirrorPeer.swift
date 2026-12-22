@@ -94,14 +94,14 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
         queue.async { [self] in setState("Preparing relay…") }
         PairingStore.relay.resolve { [weak self] servers in
             guard let self else { return }
-            self.queue.async { [self] in
-                guard !closed else { return }
-                relayServers = servers
-                makePeerConnection()
-                signaling.start()
-                setState("Connecting to relay…")
-                startStats()
-                let t = DispatchSource.makeTimerSource(queue: queue)
+            self.queue.async {
+                guard !self.closed else { return }
+                self.relayServers = servers
+                self.makePeerConnection()
+                self.signaling.start()
+                self.setState("Connecting to relay…")
+                self.startStats()
+                let t = DispatchSource.makeTimerSource(queue: self.queue)
                 t.schedule(deadline: .now(), repeating: 1.8)
                 t.setEventHandler { [weak self] in
                     guard let self, self.remotePeerId == nil else { return }
@@ -110,7 +110,7 @@ final class MirrorPeer: NSObject, @unchecked Sendable {
                     self.signaling.send("hello", hello)
                 }
                 t.resume()
-                helloTimer = t
+                self.helloTimer = t
             }
         }
     }

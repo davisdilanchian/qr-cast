@@ -63,6 +63,7 @@ func tone(_ block: Int) -> CMSampleBuffer {
     return sb!
 }
 
+let screens = (0..<30).map(screen) // drawn up front so drawing doesn't slow the feed
 let seconds = 4.0
 let start = Date()
 var frame = 0, block = 0
@@ -71,7 +72,7 @@ while true {
     if t > seconds { break }
     while Double(block) * 1024 / 44100 < t { let s = tone(block); queue.sync { sender.encodeAudio(s) }; block += 1 }
     if Double(frame) / 30 < t {
-        let b = screen(frame)
+        let b = screens[frame % 30]
         queue.sync { sender.encode(b, pts: CMTime(value: CMTimeValue(100 * 600 + Int(t * 600)), timescale: 600), rotation: 0) }
         frame += 1
     }
@@ -82,4 +83,4 @@ queue.sync {
     sender.stop()
     try! log.write(to: URL(fileURLWithPath: out))
 }
-print("fed \(frame) frames, \(block) audio blocks; wrote \(log.count) bytes")
+print("fed \(frame) frames, \(block) audio blocks; encoder took \(sender.submitted), returned \(sender.encoded); wrote \(log.count) bytes")

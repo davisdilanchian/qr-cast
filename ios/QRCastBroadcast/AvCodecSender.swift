@@ -23,7 +23,10 @@ final class AvCodecSender {
     private var rotation = 0
     private var bitrate: Int
     private var forceKey = true
-    private var lastFrame: CFTimeInterval = 0
+    private var nextDue: CFTimeInterval = 0
+    /// Frames handed to the hardware encoder, and frames it gave back.
+    private(set) var submitted = 0
+    private(set) var encoded = 0
     private var t0: Double?
     private var seq: [UInt8: UInt32] = [1: 0, 2: 0]
     private var history: [UInt32: [Data]] = [:]
@@ -75,14 +78,16 @@ final class AvCodecSender {
     /// Called on `queue` with each ReplayKit screen buffer.
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, rotation rot: Int) {
         let now = CACurrentMediaTime()
-        let fps = Double(max(1, settings.fps))
-        if now - lastFrame < 0.9 / fps { return }
+        // Follow a schedule instead of the gap since the last frame, so a frame that lands a little
+        // early or late isn't dropped.
+        let interval = 1 / Double(max(1, settings.fps))
+        if now < nextDue - interval / 2 { return }
         // Skip frames while the link is backed up (about 250 ms of video queued).
         if backlog() > UInt64(max(64_000, bitrate / 8 / 4)) {
             congested += 1
             return
         }
-        lastFrame = now
+        nextDue = max(nextDue + interval, now - interval)
         let srcW = Double(CVPixelBufferGetWidth(pixelBuffer))
         let srcH = Double(CVPixelBufferGetHeight(pixelBuffer))
         let short = Double(settings.shortEdge > 0 ? settings.shortEdge : 1080)
@@ -106,10 +111,14 @@ final class AvCodecSender {
         let t = CMTimeGetSeconds(pts)
         if t0 == nil { t0 = t }
         let tsUs = (t - (t0 ?? t)) * 1_000_000
+        submitted += 1
         VTCompressionSessionEncodeFrame(session, imageBuffer: pixelBuffer, presentationTimeStamp: pts,
                                         duration: .invalid, frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sbuf in
             guard status == noErr, let sbuf, let data = Self.annexB(sbuf) else { return }
-            self?.queue.async { self?.sendFrame(kind: 1, key: data.key, ts: tsUs, data: data.bytes) }
+            self?.queue.async {
+                self?.encoded += 1
+                self?.sendFrame(kind: 1, key: data.key, ts: tsUs, data: data.bytes)
+            }
         }
     }
 
