@@ -1,0 +1,33 @@
+name: iOS app build and encoder test
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the encoder on a fake screen and app audio
+        run: |
+          swiftc -o /tmp/enc ios/tests/main.swift ios/QRCastBroadcast/AvCodecSender.swift ios/Shared/StreamSettings.swift
+          /tmp/enc /tmp/packets.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packets
+          path: /tmp/packets.bin
+          retention-days: 3
+      - name: Compile the app (unsigned)
+        if: always()
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/QRCast.xcodeproj -scheme QRCast -destination 'generic/platform=iOS' \
+            -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO build 2>&1 | tee /tmp/build.log | grep -E "error:|warning: unre|BUILD" || true
+          grep -q "BUILD SUCCEEDED" /tmp/build.log
